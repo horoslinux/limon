@@ -3,9 +3,9 @@
     limon - tek komutla kurulum (Windows). git gerekmez.
 
 .EXAMPLE
-    irm https://aardaakpinar.github.io/limon/install.ps1 | iex
+    irm https://horoslinux.github.io/limon/install.ps1 | iex
 .EXAMPLE
-    $env:LIMON_EXTRAS = "claude"; irm https://aardaakpinar.github.io/limon/install.ps1 | iex
+    $env:LIMON_EXTRAS = "claude"; irm https://horoslinux.github.io/limon/install.ps1 | iex
 
 .NOTES
     Kodlari %USERPROFILE%\.limon\src altina indirir, sanal ortami %USERPROFILE%\.limon\venv
@@ -19,7 +19,7 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"   # Windows PowerShell 5.1'de indirmeyi cok yavaslatir
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
 
-$Repo   = "aardaakpinar/limon"
+$Repo   = "horoslinux/limon"
 $Ref    = $env:LIMON_REF
 $Extras = if ($env:LIMON_EXTRAS) { $env:LIMON_EXTRAS } else { "all" }
 $Home2  = if ($env:LIMON_HOME)   { $env:LIMON_HOME }   else { Join-Path $env:USERPROFILE ".limon" }

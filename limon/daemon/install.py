@@ -62,7 +62,7 @@ def render_unit(scope: str, python_exe: str, allowed_roots: Iterable[str] = (), 
     lines = [
         "[Unit]",
         f"Description=Limon AI sistem ajanı ({'sistem' if scope == 'system' else 'kullanıcı oturumu'})",
-        "Documentation=https://github.com/aardaakpinar/limon",
+        "Documentation=https://github.com/horoslinux/limon",
     ]
     if scope == "system":
         lines.append("After=network-online.target systemd-journald.service")

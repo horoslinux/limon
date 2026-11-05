@@ -269,7 +269,7 @@ def web_fetch(args: dict) -> str:
         for _ in range(5):  # yönlendirmeleri elle izle: açık adresten yerel adrese kaçışı engelle
             resp = requests.get(
                 url, timeout=20, allow_redirects=False, stream=True,
-                headers={"User-Agent": "limon/1.0 (+https://github.com/aardaakpinar/limon)"},
+                headers={"User-Agent": "limon/1.0 (+https://github.com/horoslinux/limon)"},
             )
             if resp.is_redirect and resp.headers.get("Location"):
                 url = urljoin(url, resp.headers["Location"])

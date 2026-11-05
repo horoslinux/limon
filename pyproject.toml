@@ -34,9 +34,9 @@ all = ["openai>=1.30.0", "google-genai>=1.0.0", "anthropic>=0.30.0"]
 dev = ["pytest>=7"]
 
 [project.urls]
-Homepage = "https://aardaakpinar.github.io/limon/"
-Repository = "https://github.com/aardaakpinar/limon"
-Issues = "https://github.com/aardaakpinar/limon/issues"
+Homepage = "https://horoslinux.github.io/limon/"
+Repository = "https://github.com/horoslinux/limon"
+Issues = "https://github.com/horoslinux/limon/issues"
 
 [project.scripts]
 limon = "limon.cli:entrypoint"

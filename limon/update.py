@@ -17,10 +17,10 @@ from typing import Optional, Tuple
 
 from . import __version__
 
-REPO = "aardaakpinar/limon"
+REPO = "horoslinux/limon"
 LATEST_RELEASE_API = f"https://api.github.com/repos/{REPO}/releases/latest"
-INSTALL_SH_URL = "https://aardaakpinar.github.io/limon/install.sh"
-INSTALL_PS1_URL = "https://aardaakpinar.github.io/limon/install.ps1"
+INSTALL_SH_URL = "https://horoslinux.github.io/limon/install.sh"
+INSTALL_PS1_URL = "https://horoslinux.github.io/limon/install.ps1"
 
 
 def parse_version(v: str) -> Tuple[int, ...]:

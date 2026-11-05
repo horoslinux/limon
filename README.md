@@ -26,13 +26,13 @@ Python 3.9 veya üstü gerekir. Tek komut yeterli:
 **Windows (PowerShell)**
 
 ```powershell
-irm https://aardaakpinar.github.io/limon/install.ps1 | iex
+irm https://horoslinux.github.io/limon/install.ps1 | iex
 ```
 
 **Linux / macOS**
 
 ```bash
-curl -fsSL https://aardaakpinar.github.io/limon/install.sh | bash
+curl -fsSL https://horoslinux.github.io/limon/install.sh | bash
 ```
 
 Kurulumdan sonra **yeni bir terminal aç**. `limon` artık her yerden çalışır; sanal ortam etkinleştirmen gerekmez.
@@ -46,12 +46,12 @@ Kurulumdan sonra **yeni bir terminal aç**. `limon` artık her yerden çalışı
 
 ```bash
 # Linux / macOS
-curl -fsSL https://aardaakpinar.github.io/limon/install.sh | bash -s -- --extras claude
+curl -fsSL https://horoslinux.github.io/limon/install.sh | bash -s -- --extras claude
 ```
 
 ```powershell
 # Windows
-$env:LIMON_EXTRAS = "claude"; irm https://aardaakpinar.github.io/limon/install.ps1 | iex
+$env:LIMON_EXTRAS = "claude"; irm https://horoslinux.github.io/limon/install.ps1 | iex
 ```
 
 `claude`, `openai`, `gemini` veya `all` yazabilirsin.
@@ -62,7 +62,7 @@ $env:LIMON_EXTRAS = "claude"; irm https://aardaakpinar.github.io/limon/install.p
 <summary>Kaynaktan kurulum (geliştiriciler)</summary>
 
 ```bash
-git clone https://github.com/aardaakpinar/limon.git
+git clone https://github.com/horoslinux/limon.git
 cd limon
 bash install.sh                                        # Linux / macOS
 powershell -ExecutionPolicy Bypass -File .\install.ps1 # Windows
@@ -166,11 +166,11 @@ Bu özellik yalnızca **Linux + systemd** içindir. Windows ve macOS'ta diğer k
 **`limon` hiçbir şey yazmadan kapanıyor.** Kurulum klasörü (`~/.limon`) silinmiş veya taşınmış olabilir. Kurulum komutunu yeniden çalıştır; mevcut kurulumu onarır ve günceller:
 
 ```powershell
-irm https://aardaakpinar.github.io/limon/install.ps1 | iex          # Windows
+irm https://horoslinux.github.io/limon/install.ps1 | iex          # Windows
 ```
 
 ```bash
-curl -fsSL https://aardaakpinar.github.io/limon/install.sh | bash    # Linux / macOS
+curl -fsSL https://horoslinux.github.io/limon/install.sh | bash    # Linux / macOS
 ```
 
 **`API anahtarı bulunamadı` veya `401` hatası.** `limon config` ile anahtarı gir ya da ortam değişkenini tanımla (`OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`). Ollama için anahtar gerekmez; `ollama serve` çalışıyor olmalı.
@@ -184,7 +184,7 @@ curl -fsSL https://aardaakpinar.github.io/limon/install.sh | bash    # Linux / m
 ## Geliştirme
 
 ```bash
-git clone https://github.com/aardaakpinar/limon.git
+git clone https://github.com/horoslinux/limon.git
 cd limon
 pip install -e ".[dev]"
 pytest
