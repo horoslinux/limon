@@ -47,9 +47,14 @@ def unit_path(scope: str) -> str:
     return os.path.join(SYSTEM_UNIT_DIR if scope == "system" else user_unit_dir(), UNIT_NAME)
 
 
+# Ayrıcalıksız kullanıcı yöneticisi bunları bazı dağıtımlarda uygulayamaz (ör. 218/CAPABILITIES);
+# bu yüzden yalnızca sistem kapsamında kullanılır.
+_SYSTEM_ONLY_HARDENING = [
+    "PrivateTmp=yes", "ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectControlGroups=yes",
+]
+
 _COMMON_HARDENING = [
-    "NoNewPrivileges=yes", "PrivateTmp=yes", "ProtectKernelTunables=yes", "ProtectKernelModules=yes",
-    "ProtectControlGroups=yes", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6", "RestrictNamespaces=yes",
+    "NoNewPrivileges=yes", "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6", "RestrictNamespaces=yes",
     "LockPersonality=yes", "RestrictRealtime=yes", "RestrictSUIDSGID=yes", "SystemCallArchitectures=native",
     "UMask=0077",
 ]
@@ -71,7 +76,11 @@ def render_unit(scope: str, python_exe: str, allowed_roots: Iterable[str] = (), 
     lines += _COMMON_HARDENING
     lines += ["StateDirectory=limon", "StateDirectoryMode=0700", "RuntimeDirectory=limon",
               "RuntimeDirectoryMode=" + ("0750" if ipc_group else "0700")]
+    if scope == "user":
+        # Kabukta export edilen anahtarlar servise ulaşmaz; isteğe bağlı ortam dosyası.
+        lines.append("EnvironmentFile=-%h/.config/limon/limon.env")
     if scope == "system":
+        lines += _SYSTEM_ONLY_HARDENING
         rw = " ".join(a for a in allowed_roots if a.startswith("/") and " " not in a)
         lines += [
             f"User={SERVICE_USER}", f"Group={SERVICE_USER}", "SupplementaryGroups=systemd-journal",

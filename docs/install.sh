@@ -180,6 +180,32 @@ if [ "$USE_VENV" -eq 1 ]; then
   esac
 fi
 
+# --- Uygulama menüsü girdisi ve simge (KDE ve diğer Linux masaüstleri) ---------
+ICON_SRC="$SCRIPT_DIR/docs/assets/limon-256.png"
+if [ "$(uname -s)" = "Linux" ] && [ -f "$ICON_SRC" ]; then
+  if [ "$USE_VENV" -eq 1 ]; then APP_EXE="$VENV_ABS/bin/limon"; else APP_EXE="$(command -v limon || true)"; fi
+  if [ -n "$APP_EXE" ]; then
+    DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}"
+    mkdir -p "$DATA_DIR/applications" "$DATA_DIR/icons/hicolor/256x256/apps"
+    cp "$ICON_SRC" "$DATA_DIR/icons/hicolor/256x256/apps/limon.png"
+    cat > "$DATA_DIR/applications/limon.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=Limon
+Comment=Yapay zekâ komut satırı asistanı
+Exec="$APP_EXE"
+Icon=limon
+Terminal=true
+Categories=Utility;
+DESKTOP
+    # KDE menü önbelleğini yenile (yoksa sessizce geç)
+    for tool in kbuildsycoca6 kbuildsycoca5; do
+      if command -v "$tool" >/dev/null 2>&1; then "$tool" >/dev/null 2>&1 || true; break; fi
+    done
+    info "Uygulama menüsüne Limon eklendi"
+  fi
+fi
+
 echo
 info "${BOLD}Kurulum tamamlandı!${RESET}"
 if [ "${NEED_RELOAD:-0}" -eq 1 ]; then

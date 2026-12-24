@@ -1,15 +1,18 @@
 from typing import List
 from .base import BaseProvider, ChatResult, ToolCall
 
+try:
+    import anthropic
+except ImportError:  # opsiyonel bağımlılık
+    anthropic = None
+
 
 class ClaudeProvider(BaseProvider):
     name = "claude"
 
     def __init__(self, api_key: str, model: str, **kwargs):
         super().__init__(api_key, model, **kwargs)
-        try:
-            import anthropic
-        except ImportError:
+        if anthropic is None:
             raise RuntimeError(
                 "anthropic paketi kurulu değil. Kurmak için: pip install anthropic"
             )

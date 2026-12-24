@@ -1,6 +1,12 @@
 from typing import List
 from .base import BaseProvider, ChatResult, ToolCall
 
+try:
+    from google import genai
+    from google.genai import types
+except ImportError:  # opsiyonel bağımlılık
+    genai = types = None
+
 
 def _clean_schema(schema: dict) -> dict:
     """Gemini, JSON Schema'nın bir alt kümesini kabul eder; bilinmeyen
@@ -25,9 +31,7 @@ class GeminiProvider(BaseProvider):
 
     def __init__(self, api_key: str, model: str, **kwargs):
         super().__init__(api_key, model, **kwargs)
-        try:
-            from google import genai
-        except ImportError:
+        if genai is None:
             raise RuntimeError(
                 "google-genai paketi kurulu değil. Kurmak için: pip install google-genai"
             )
@@ -35,7 +39,6 @@ class GeminiProvider(BaseProvider):
         self.client = genai.Client(api_key=api_key)
 
     def _convert_tools(self, tools: List[dict]):
-        from google.genai import types
         function_declarations = [
             types.FunctionDeclaration(
                 name=t["name"],
@@ -51,8 +54,6 @@ class GeminiProvider(BaseProvider):
         Önceki turlarda saklanan ham types.Content nesneleri (asistan cevapları)
         AYNEN geri gönderilir; bu, thought_signature gibi opak alanların
         kaybolmadan korunmasını sağlar."""
-        from google.genai import types
-
         contents = []
         for m in history:
             content = m["content"]
@@ -68,8 +69,6 @@ class GeminiProvider(BaseProvider):
         return contents
 
     def chat(self, system_prompt: str, history: List[dict], tools: List[dict]) -> ChatResult:
-        from google.genai import types
-
         contents = self._to_gemini_contents(history)
         response = self.client.models.generate_content(
             model=self.model,
@@ -103,8 +102,6 @@ class GeminiProvider(BaseProvider):
         )
 
     def append_tool_results(self, history, assistant_msg, tool_calls, results):
-        from google.genai import types
-
         history.append({"role": "assistant", "content": assistant_msg})
         response_parts = [
             types.Part(function_response=types.FunctionResponse(name=tc.name, response={"result": res}))

@@ -1,5 +1,4 @@
 import json
-import sys
 import threading
 import http.server
 from types import SimpleNamespace as NS
@@ -19,7 +18,7 @@ def test_claude_history_format(monkeypatch):
                                    NS(type="tool_use", id="tu1", name="list_dir", input={"path": "."})])
             return NS(content=[NS(type="text", text="bitti")])
 
-    monkeypatch.setitem(sys.modules, "anthropic", NS(Anthropic=lambda api_key: NS(messages=Msgs())))
+    monkeypatch.setattr("limon.providers.claude_provider.anthropic", NS(Anthropic=lambda api_key: NS(messages=Msgs())))
     assert Agent(create_provider("claude", "k", "m")).run_turn("ls", ToolDecision()) == "bitti"
     hist = calls[1]["messages"]
     assert hist[1]["content"] == [{"type": "text", "text": "bakıyorum"},
@@ -38,7 +37,7 @@ def test_openai_history_format(monkeypatch):
                 return NS(choices=[NS(message=NS(content=None, tool_calls=[tc]))])
             return NS(choices=[NS(message=NS(content="tamam", tool_calls=None))])
 
-    monkeypatch.setitem(sys.modules, "openai", NS(OpenAI=lambda api_key: NS(chat=NS(completions=Comp()))))
+    monkeypatch.setattr("limon.providers.openai_provider.openai", NS(OpenAI=lambda api_key: NS(chat=NS(completions=Comp()))))
     assert Agent(create_provider("openai", "k", "m")).run_turn("saat", ToolDecision()) == "tamam"
     msgs = calls[1]["messages"]
     assert msgs[2]["tool_calls"][0]["id"] == "c1" and msgs[3]["tool_call_id"] == "c1"

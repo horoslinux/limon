@@ -2,15 +2,18 @@ import json
 from typing import List
 from .base import BaseProvider, ChatResult, ToolCall
 
+try:
+    import openai
+except ImportError:  # opsiyonel bağımlılık
+    openai = None
+
 
 class OpenAIProvider(BaseProvider):
     name = "openai"
 
     def __init__(self, api_key: str, model: str, **kwargs):
         super().__init__(api_key, model, **kwargs)
-        try:
-            import openai
-        except ImportError:
+        if openai is None:
             raise RuntimeError(
                 "openai paketi kurulu değil. Kurmak için: pip install openai"
             )

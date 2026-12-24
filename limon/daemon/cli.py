@@ -158,6 +158,9 @@ def _daemon(args, cfg, dcfg, paths) -> int:
             print(f"{c.GREEN}✓{c.RESET} {line}")
         print(f"\n{c.DIM}Daemon varsayılan olarak 'report' modundadır: teşhis eder ama kendiliğinden bir şey uygulamaz.")
         if ins.scope == "user":
+            if cfg["provider"] != "ollama" and not cfg.get("api_keys", {}).get(cfg["provider"]):
+                print("DİKKAT: API anahtarı config.json'da yok. Servis kabuktaki ortam değişkenlerini görmez: "
+                      "'limon config' ile kaydedin ya da ~/.config/limon/limon.env dosyasına yazın.")
             print("Oturum kapalıyken de çalışması için (isteğe bağlı): loginctl enable-linger $USER")
         else:
             print(f"API anahtarını /etc/limon/limon.env dosyasına (0640 root:limon) yazın, örn. ANTHROPIC_API_KEY=...; ayarlar için /etc/limon/config.json")

@@ -20,6 +20,9 @@ class UnitFileTests(unittest.TestCase):
             self.assertIn(needed, u)
         self.assertNotIn("User=", u)                       # kullanıcı oturumunda servis kullanıcısı yok
         self.assertNotIn("ProtectHome", u)                 # kullanıcı yapılandırmasını okuyabilmeli
+        for d in inst._SYSTEM_ONLY_HARDENING:              # kullanıcı yöneticisi uygulayamayabilir
+            self.assertNotIn(d, u)
+            self.assertIn(d, inst.render_unit("system", "/opt/limon/bin/python"))
 
     def test_system_unit_is_not_root_and_sandboxed(self):
         u = inst.render_unit("system", "/opt/limon/bin/python", allowed_roots=["/etc/myapp", "/bad path"])
