@@ -56,47 +56,47 @@ def install_kind() -> str:
 def run_update(check_only: bool = False, say=print) -> int:
     latest = latest_version()
     if latest is None:
-        say("Son sürüm bilgisi alınamadı (GitHub'da yayınlanmış bir sürüm yok ya da bağlantı sorunu var).")
+        say("Could not check the latest version (no GitHub release or connection unavailable).")
     elif parse_version(latest) <= parse_version(__version__):
-        say(f"limon güncel (v{__version__}).")
+        say(f"Limon is up to date (v{__version__}).")
         return 0
     else:
-        say(f"Yeni sürüm var: v{latest} (kurulu: v{__version__}).")
+        say(f"New version available: v{latest}  (installed: v{__version__}).")
 
     if check_only:
         return 0
 
     kind = install_kind()
     if kind == "git":
-        say("Bu kurulum bir git klonu. Güncellemek için klasörde şunları çalıştır:\n  git pull && pip install -e .")
+        say("This installation is a Git clone. To update, run these commands in its directory:\n  git pull && pip install -e .")
         return 0
 
     if kind == "pip":
-        say("pip ile güncelleniyor...")
+        say("Updating with pip...")
         pipx = shutil.which("pipx")
         in_pipx = pipx and "pipx" in os.path.abspath(sys.prefix).replace("\\", "/")
         cmd = [pipx, "upgrade", "limon"] if in_pipx else [sys.executable, "-m", "pip", "install", "--upgrade", "limon"]
         return subprocess.call(cmd)
 
     # kind == "script": kurulum betiğini yeniden çalıştır
-    say("Kurulum betiği yeniden çalıştırılıyor...")
+    say("Running the installation script again...")
     try:
         import requests
 
         if os.name == "nt":
             ps = shutil.which("powershell") or shutil.which("pwsh")
             if not ps:
-                say(f"PowerShell bulunamadı. Elle çalıştır: irm {INSTALL_PS1_URL} | iex")
+                say(f"PowerShell not found. Run manually: irm {INSTALL_PS1_URL} | iex")
                 return 1
             return subprocess.call([ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
                                     f"irm {INSTALL_PS1_URL} | iex"])
         bash = shutil.which("bash")
         if not bash:
-            say(f"bash bulunamadı. Elle çalıştır: curl -fsSL {INSTALL_SH_URL} | bash")
+            say(f"bash not found. Run manually: curl -fsSL {INSTALL_SH_URL} | bash")
             return 1
         script = requests.get(INSTALL_SH_URL, timeout=30)
         script.raise_for_status()
         return subprocess.run([bash, "-s"], input=script.content).returncode
     except Exception as e:
-        say(f"Güncelleme başarısız: {e}")
+        say(f"Update failed: {e}")
         return 1

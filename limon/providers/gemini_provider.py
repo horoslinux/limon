@@ -33,7 +33,7 @@ class GeminiProvider(BaseProvider):
         super().__init__(api_key, model, **kwargs)
         if genai is None:
             raise RuntimeError(
-                "google-genai paketi kurulu değil. Kurmak için: pip install google-genai"
+                "google-genai package is not installed. Install it with: pip install google-genai"
             )
         self.genai = genai
         self.client = genai.Client(api_key=api_key)
@@ -81,8 +81,8 @@ class GeminiProvider(BaseProvider):
 
         if not response.candidates or response.candidates[0].content is None \
                 or not response.candidates[0].content.parts:
-            reason = response.candidates[0].finish_reason if response.candidates else "boş yanıt"
-            raise RuntimeError(f"Gemini içerik döndürmedi (sebep: {reason}).")
+            reason = response.candidates[0].finish_reason if response.candidates else "empty response"
+            raise RuntimeError(f"Gemini returned no content (reason: {reason}).")
         candidate = response.candidates[0]
         text_parts = []
         tool_calls = []

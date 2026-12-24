@@ -35,7 +35,7 @@ BANNER = f"""
 {YELLOW}{BOLD}  ██║     ██║██║╚██╔╝██║██║   ██║██║╚██╗██║{RESET}
 {YELLOW}{BOLD}  ███████╗██║██║ ╚═╝ ██║╚██████╔╝██║ ╚████║{RESET}
 {YELLOW}{BOLD}  ╚══════╝╚═╝╚═╝     ╚═╝ ╚═════╝ ╚═╝  ╚═══╝{RESET}
-{DIM}  Senin için AI komut asistanı{RESET}
+{DIM}  Your AI command assistant{RESET}
 """
 
 TOOL_ICONS = {
@@ -69,11 +69,11 @@ class CLIToolDecision(ToolDecision):
         bar = "█" * assessment.score + "░" * (10 - assessment.score)
         color = RED if assessment.score >= 8 else YELLOW
         print()
-        print(f"{color}{BOLD}⚠ ONAY GEREKİYOR{RESET}  [{color}{bar}{RESET}] {assessment.score}/10")
+        print(f"{color}{BOLD}⚠ APPROVAL REQUIRED{RESET}  [{color}{bar}{RESET}] {assessment.score}/10")
         print(f"  {icon} {BOLD}{tool_name}{RESET} {summary}")
-        print(f"  {DIM}Sebep: {assessment.describe()}{RESET}")
+        print(f"  {DIM}Reason: {assessment.describe()}{RESET}")
         try:
-            answer = input(f"  Devam edilsin mi? [{GREEN}e{RESET}vet / {RED}h{RESET}ayır]: ").strip().lower()
+            answer = input(f"  Continue? [{GREEN}y{RESET}es / {RED}n{RESET}o]: ").strip().lower()
         except (EOFError, KeyboardInterrupt):
             print()
             return False
@@ -110,39 +110,39 @@ def select_model(cfg: dict, previous_provider: str = "") -> str:
     def fetch():
         key = cfgmod.get_api_key(cfg, provider)
         if provider != "ollama" and not key:
-            raise RuntimeError("liste için önce API anahtarı gerekli")
+            raise RuntimeError("an API key is required to fetch the list")
         try:
             return list_models(provider, api_key=key, ollama_host=cfg.get("ollama_host", ""))
         except Exception as e:
             raise RuntimeError(humanize_provider_error(e))
 
-    print(f"\n{BOLD}Model seç{RESET} ({provider})")
+    print(f"\n{BOLD}Select a model{RESET} ({provider})")
     return choose_model(suggested, fetch, current=cfg.get("model", ""))
 
 
 def run_setup_wizard():
     cfg = cfgmod.load_config()
     print(BANNER)
-    print("İlk kurulum / ayarlar\n")
+    print("Initial setup / settings\n")
 
     try:
-        print("Sağlayıcı seç:")
+        print("Select a provider:")
         for i, p in enumerate(PROVIDER_CHOICES, 1):
-            marker = " (mevcut)" if p == cfg["provider"] else ""
+            marker = " (current)" if p == cfg["provider"] else ""
             print(f"  {i}. {p}{marker}")
         previous_provider = cfg["provider"]
-        choice = input(f"Seçim [{PROVIDER_CHOICES.index(cfg['provider'])+1}]: ").strip()
+        choice = input(f"Selection [{PROVIDER_CHOICES.index(cfg['provider'])+1}]: ").strip()
         if choice:
             try:
                 cfg["provider"] = PROVIDER_CHOICES[int(choice) - 1]
             except (ValueError, IndexError):
-                print(f"{RED}Geçersiz seçim, mevcut sağlayıcı korunuyor.{RESET}")
+                print(f"{RED}Invalid selection; keeping the current provider.{RESET}")
 
         # Sıra: sağlayıcı -> anahtar/host -> model. Canlı model listesi için anahtar önce gerekir.
         if cfg["provider"] in ("openai", "gemini", "claude"):
             current = cfg["api_keys"].get(cfg["provider"], "")
-            masked = (current[:4] + "..." + current[-4:]) if len(current) > 8 else ("(yok)" if not current else current)
-            key = input(f"{cfg['provider']} API anahtarı [{masked}]: ").strip()
+            masked = (current[:4] + "..." + current[-4:]) if len(current) > 8 else ("(none)" if not current else current)
+            key = input(f"{cfg['provider']} API key [{masked}]: ").strip()
             if key:
                 cfg["api_keys"][cfg["provider"]] = key
         else:
@@ -152,14 +152,14 @@ def run_setup_wizard():
 
         cfg["model"] = select_model(cfg, previous_provider=previous_provider)
 
-        threshold = input(f"Tehlike onay eşiği (0-10) [{cfg.get('danger_threshold')}]: ").strip()
+        threshold = input(f"Approval threshold (0-10) [{cfg.get('danger_threshold')}]: ").strip()
         if threshold:
             try:
                 cfg["danger_threshold"] = max(0, min(10, int(threshold)))
             except ValueError:
                 pass
     except (EOFError, KeyboardInterrupt):
-        print(f"\n{YELLOW}Kurulum iptal edildi, değişiklikler kaydedilmedi.{RESET}")
+        print(f"\n{YELLOW}Setup cancelled; changes were not saved.{RESET}")
         sys.exit(1)
 
     cfgmod.save_config(cfg)
@@ -170,15 +170,15 @@ def build_provider(cfg: dict):
     provider_name = cfg["provider"]
     api_key = cfgmod.get_api_key(cfg, provider_name)
     if provider_name != "ollama" and not api_key:
-        print(f"{RED}Hata: {provider_name} için API anahtarı bulunamadı.{RESET}")
-        print(f"  'limon config' komutuyla ayarlayabilir, ya da ortam değişkeni tanımlayabilirsin.")
+        print(f"{RED}Error: {provider_name} is missing an API key.{RESET}")
+        print(f"  Run 'limon config' or set the environment variable.")
         sys.exit(1)
     try:
         return create_provider(
             provider_name, api_key=api_key, model=cfg["model"], ollama_host=cfg.get("ollama_host", "")
         )
     except RuntimeError as e:
-        print(f"{RED}Hata: {e}{RESET}")
+        print(f"{RED}Error: {e}{RESET}")
         sys.exit(1)
 
 
@@ -188,12 +188,12 @@ def repl(cfg: dict):
     decision = CLIToolDecision()
 
     print(BANNER)
-    print(f"{DIM}sağlayıcı: {cfg['provider']} | model: {cfg['model']} | eşik: {cfg.get('danger_threshold')}{RESET}")
+    print(f"{DIM}provider: {cfg['provider']} | model: {cfg['model']} | threshold: {cfg.get('danger_threshold')}{RESET}")
     from .agent import find_project_instructions
     proj = find_project_instructions()
     if proj:
-        print(f"{DIM}proje talimatları yüklendi: {proj[0]}{RESET}")
-    print(f"{DIM}/model: model seç | /config: ayarlar | /reset: konuşmayı sıfırla | çıkmak için: exit / Ctrl+D{RESET}\n")
+        print(f"{DIM}project instructions loaded: {proj[0]}{RESET}")
+    print(f"{DIM}/model: select model | /config: settings | /reset: clear conversation | exit / Ctrl+D to quit{RESET}\n")
 
     while True:
         try:
@@ -211,7 +211,7 @@ def repl(cfg: dict):
             cfg = cfgmod.load_config()
             provider = build_provider(cfg)
             agent = Agent(provider, danger_threshold=cfg.get("danger_threshold", 5))
-            print(f"{DIM}sağlayıcı: {cfg['provider']} | model: {cfg['model']} | eşik: {cfg.get('danger_threshold')}{RESET}")
+            print(f"{DIM}provider: {cfg['provider']} | model: {cfg['model']} | threshold: {cfg.get('danger_threshold')}{RESET}")
             continue
         if user_input.lower() in ("/model",):
             try:
@@ -222,11 +222,11 @@ def repl(cfg: dict):
             cfgmod.save_config(cfg)
             provider = build_provider(cfg)
             agent = Agent(provider, danger_threshold=cfg.get("danger_threshold", 5))
-            print(f"{DIM}sağlayıcı: {cfg['provider']} | model: {cfg['model']} | eşik: {cfg.get('danger_threshold')}{RESET}")
+            print(f"{DIM}provider: {cfg['provider']} | model: {cfg['model']} | threshold: {cfg.get('danger_threshold')}{RESET}")
             continue
         if user_input.lower() in ("/reset",):
             agent.history = []
-            print(f"{DIM}Konuşma geçmişi sıfırlandı.{RESET}")
+            print(f"{DIM}Conversation history cleared.{RESET}")
             continue
 
         attempts = 0
@@ -235,17 +235,17 @@ def repl(cfg: dict):
                 answer = agent.run_turn(user_input, decision)
                 break
             except ProviderError as e:
-                print(f"{RED}Hata: {e}{RESET}")
+                print(f"{RED}Error: {e}{RESET}")
                 if e.retry_after is None or attempts >= 1:
                     answer = ""
                     break
                 attempts += 1
                 wait = int(e.retry_after) + 1
-                print(f"{YELLOW}{wait} saniye sonra tekrar denenecek...{RESET}")
+                print(f"{YELLOW}Retrying in {wait} seconds...{RESET}")
                 time.sleep(wait)
                 continue
             except Exception as e:
-                print(f"{RED}Hata: {e}{RESET}")
+                print(f"{RED}Error: {e}{RESET}")
                 answer = ""
                 break
 
@@ -262,70 +262,70 @@ def show_models(provider: str = ""):
     provider = provider or cfg["provider"]
     api_key = cfgmod.get_api_key(cfg, provider)
     if provider != "ollama" and not api_key:
-        print(f"{RED}Hata: {provider} için API anahtarı bulunamadı.{RESET} 'limon config' ile ayarla.")
+        print(f"{RED}Error: {provider} is missing an API key.{RESET} 'limon config' to configure it.")
         sys.exit(1)
     try:
         models = list_models(provider, api_key=api_key, ollama_host=cfg.get("ollama_host", ""))
     except Exception as e:
-        print(f"{RED}Hata: {humanize_provider_error(e)}{RESET}")
+        print(f"{RED}Error: {humanize_provider_error(e)}{RESET}")
         sys.exit(1)
     if not models:
-        print(f"{YELLOW}{provider} için model bulunamadı.{RESET}")
+        print(f"{YELLOW}{provider} has no available models.{RESET}")
         return
     current = cfg["model"] if provider == cfg["provider"] else ""
-    print(f"{BOLD}{provider}{RESET} modelleri ({len(models)}):")
+    print(f"{BOLD}{provider}{RESET} models ({len(models)}):")
     for m in models:
-        mark = f"  {GREEN}← seçili{RESET}" if m == current else ""
+        mark = f"  {GREEN}← selected{RESET}" if m == current else ""
         print(f"  {m}{mark}")
-    print(f"\n{DIM}Seçmek için: limon config{RESET}")
+    print(f"\n{DIM}To select: limon config{RESET}")
 
 
 def uninstall():
     """Limon ayarlarını ve yapılandırma dosyalarını kaldır."""
-    print(f"{YELLOW}{BOLD}⚠ Uyarı: Limon yapılandırması silinecek!{RESET}\n")
-    print(f"Bu işlem aşağıdaki dosyaları silecek:")
+    print(f"{YELLOW}{BOLD}⚠ Warning: Limon configuration will be deleted!{RESET}\n")
+    print(f"This will delete the following files:")
     print(f"  {cfgmod.CONFIG_DIR}/\n")
     
     try:
-        confirm = input(f"Emin misin? [{RED}H{RESET}ayır / {GREEN}e{RESET}vet]: ").strip().lower()
+        confirm = input(f"Are you sure? [{RED}n{RESET}o / {GREEN}y{RESET}es]: ").strip().lower()
     except (EOFError, KeyboardInterrupt):
-        print(f"\n{YELLOW}İşlem iptal edildi.{RESET}")
+        print(f"\n{YELLOW}Operation cancelled.{RESET}")
         return
     
     if confirm not in ("e", "evet", "y", "yes"):
-        print(f"{YELLOW}İşlem iptal edildi.{RESET}")
+        print(f"{YELLOW}Operation cancelled.{RESET}")
         return
     
     try:
         if os.path.exists(cfgmod.CONFIG_DIR):
             shutil.rmtree(cfgmod.CONFIG_DIR)
-            print(f"\n{GREEN}✓ Limon yapılandırması başarıyla silindi.{RESET}")
+            print(f"\n{GREEN}✓ Limon configuration deleted.{RESET}")
         else:
-            print(f"\n{YELLOW}Zaten yapılandırma dosyası yok.{RESET}")
+            print(f"\n{YELLOW}No configuration files exist.{RESET}")
     except Exception as e:
-        print(f"{RED}Hata: {e}{RESET}")
+        print(f"{RED}Error: {e}{RESET}")
         sys.exit(1)
     
-    print(f"\nPaketi tamamen kaldırmak için:")
+    print(f"\nTo remove the package completely:")
     print(f"  {CYAN}\"{sys.executable}\" -m pip uninstall limon{RESET}")
     shortcut = shutil.which("limon")
     if shortcut:
-        print(f"Ardından kısayol dosyasını da silebilirsin: {shortcut}")
+        print(f"You can then remove the shortcut: {shortcut}")
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="limon", description="Senin için AI komut asistanı")
+    parser = argparse.ArgumentParser(prog="limon", description="Your AI command assistant")
     sub = parser.add_subparsers(dest="command")
-    sub.add_parser("config", help="Sağlayıcı / API anahtarı / eşik ayarlarını yapılandır")
-    sub.add_parser("uninstall", help="Limon yapılandırmasını ve ayarlarını kaldır")
-    p_models = sub.add_parser("models", help="Sağlayıcının güncel model listesini göster")
-    p_models.add_argument("provider", nargs="?", choices=PROVIDER_CHOICES, help="varsayılan: ayarlardaki sağlayıcı")
-    p_update = sub.add_parser("update", help="limon'u son sürüme güncelle")
-    p_update.add_argument("--check", action="store_true", help="yalnızca yeni sürüm var mı diye bak")
+    sub.add_parser("config", help="Configure provider, API key and threshold")
+    sub.add_parser("uninstall", help="Remove Limon configuration and settings")
+    p_models = sub.add_parser("models", help="Show the provider's current models")
+    p_models.add_argument("provider", nargs="?", choices=PROVIDER_CHOICES, help="default: configured provider")
+    p_update = sub.add_parser("update", help="Update Limon to the latest version")
+    p_update.add_argument("--check", action="store_true", help="Check for updates only")
     from .daemon.cli import add_parsers as add_daemon_parsers
     add_daemon_parsers(sub)  # daemon, events, diagnose, approvals, approve, reject
     parser.add_argument("-V", "--version", action="version", version=f"limon {__version__}")
-    parser.add_argument("-p", "--prompt", help="Tek seferlik komut (REPL açmadan çalıştır)")
+    parser.add_argument("-p", "--prompt", help="Run a single prompt without opening the REPL")
     args = parser.parse_args()
 
     if args.command == "update":
@@ -351,7 +351,7 @@ def main():
         return
 
     if not cfgmod.get_api_key(cfg, cfg["provider"]) and cfg["provider"] != "ollama":
-        print(f"{YELLOW}Henüz yapılandırma yapılmamış görünüyor.{RESET}")
+        print(f"{YELLOW}Limon does not appear to be configured yet.{RESET}")
         run_setup_wizard()
         cfg = cfgmod.load_config()
 
@@ -365,16 +365,16 @@ def main():
                 print(agent.run_turn(args.prompt, decision))
                 break
             except ProviderError as e:
-                print(f"{RED}Hata: {e}{RESET}")
+                print(f"{RED}Error: {e}{RESET}")
                 if e.retry_after is None or attempts >= 1:
                     break
                 attempts += 1
                 wait = int(e.retry_after) + 1
-                print(f"{YELLOW}{wait} saniye sonra tekrar denenecek...{RESET}")
+                print(f"{YELLOW}Retrying in {wait} seconds...{RESET}")
                 time.sleep(wait)
                 continue
             except Exception as e:
-                print(f"{RED}Hata: {e}{RESET}")
+                print(f"{RED}Error: {e}{RESET}")
                 sys.exit(1)
         return
 
@@ -395,7 +395,7 @@ def entrypoint():
     try:
         main()
     except (KeyboardInterrupt, EOFError):
-        print(f"\n{DIM}Çıkılıyor.{RESET}")
+        print(f"\n{DIM}Exiting.{RESET}")
         sys.exit(0)
 
 

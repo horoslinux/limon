@@ -17,4 +17,4 @@ def create_provider(provider_name: str, api_key: str, model: str, ollama_host: s
     elif provider_name == "ollama":
         return OllamaProvider(api_key=api_key, model=model, host=ollama_host)
     else:
-        raise ValueError(f"Bilinmeyen sağlayıcı: {provider_name}")
+        raise ValueError(f"Unknown provider: {provider_name}")

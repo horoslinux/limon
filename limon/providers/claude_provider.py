@@ -14,7 +14,7 @@ class ClaudeProvider(BaseProvider):
         super().__init__(api_key, model, **kwargs)
         if anthropic is None:
             raise RuntimeError(
-                "anthropic paketi kurulu değil. Kurmak için: pip install anthropic"
+                "anthropic package is not installed. Install it with: pip install anthropic"
             )
         self.client = anthropic.Anthropic(api_key=api_key)
 

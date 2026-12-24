@@ -10,7 +10,7 @@ class OllamaProvider(BaseProvider):
         try:
             import requests
         except ImportError:
-            raise RuntimeError("requests paketi kurulu değil. Kurmak için: pip install requests")
+            raise RuntimeError("requests package is not installed. Install it with: pip install requests")
         self.requests = requests
         self.host = host.rstrip("/")
 
@@ -43,8 +43,8 @@ class OllamaProvider(BaseProvider):
             resp.raise_for_status()
         except Exception as e:
             raise RuntimeError(
-                f"Ollama'ya bağlanılamadı ({self.host}). Ollama çalışıyor mu? "
-                f"('ollama serve') Hata: {e}"
+                f"Could not connect to Ollama ({self.host}). Is Ollama running? "
+                f"('ollama serve') Error: {e}"
             )
         data = resp.json()
         msg = data.get("message", {})

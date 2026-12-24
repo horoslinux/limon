@@ -92,5 +92,5 @@ def list_models(provider: str, api_key: str = "", ollama_host: str = "http://loc
     Hatalarda ham istisna fırlatır; çağıran errors.humanize_provider_error ile sadeleştirir."""
     lister = _LISTERS.get(provider)
     if lister is None:
-        raise ValueError(f"Bilinmeyen sağlayıcı: {provider}")
+        raise ValueError(f"Unknown provider: {provider}")
     return lister(api_key=api_key, host=ollama_host)

@@ -15,7 +15,7 @@ class OpenAIProvider(BaseProvider):
         super().__init__(api_key, model, **kwargs)
         if openai is None:
             raise RuntimeError(
-                "openai paketi kurulu değil. Kurmak için: pip install openai"
+                "openai package is not installed. Install it with: pip install openai"
             )
         self.client = openai.OpenAI(api_key=api_key)
 
