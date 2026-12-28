@@ -3,10 +3,11 @@ import os
 import unittest
 
 from daemon_fakes import DaemonCase, FakeProvider, diag, rd, wr
+from limon import constant
 from limon.daemon.service import LimonDaemon
 from limon.errors import ProviderError
 
-RESTART = {"type": "restart_service", "unit": "app.service", "reason": "çöktü"}
+RESTART = {"type": "restart_service", "unit": "app.service", "reason": "crashed"}
 
 
 class FlowTests(DaemonCase):
@@ -20,17 +21,17 @@ class FlowTests(DaemonCase):
         d.tick()
         ev = self.events(d)[0]
         self.assertEqual(ev["status"], "awaiting_approval")
-        self.assertEqual(self.services.calls, [])               # onaysız hiçbir şey uygulanmadı
+        self.assertEqual(self.services.calls, [])               # nothing is applied without approval
         pending = d.handle_ipc("approvals", {})["approvals"]
         self.assertEqual(len(pending), 1)
         tid = pending[0]["id"]
-        # yalnızca olayın birimi ve süzülmüş bağlam sağlayıcıya gitti
+        # only the event unit and the filtered context reach the provider
         self.assertIn("app.service", prov.calls[0]["history"][0]["content"])
         d.handle_ipc("approve", {"id": tid})
         d.tick()
         self.assertEqual(self.services.calls, [("restart", "app.service")])
         self.assertEqual(d.store.get_task(tid)["status"], "executed")
-        self.assertEqual(d.store.get_event(ev["id"])["status"], "fixed")   # yeniden kontrol edildi
+        self.assertEqual(d.store.get_event(ev["id"])["status"], "fixed")   # checked again
         events = [json.loads(l)["event"] for l in rd(self.paths.audit).splitlines()]
         for needed in ("daemon_start", "event_new", "diagnosis", "policy", "task_executed", "event_fixed"):
             self.assertIn(needed, events)
@@ -41,7 +42,7 @@ class FlowTests(DaemonCase):
         d.tick()
         d.handle_ipc("approve", {"id": d.handle_ipc("approvals", {})["approvals"][0]["id"]})
         d.tick()
-        d.tick()  # servis artık başarısız listesinde değil; 'fixed' korunmalı
+        d.tick()  # the service left the failed list; 'fixed' must be kept
         self.assertEqual(self.events(d)[0]["status"], "fixed")
 
     def test_reject_means_nothing_runs(self):
@@ -68,7 +69,7 @@ class FlowTests(DaemonCase):
         prov = FakeProvider([diag([RESTART]), diag([{"type": "restart_service", "unit": "other.service"}])])
         d = self.make_daemon(prov, mode="auto", auto_units=["app.service"])
         d.tick()
-        self.assertEqual(self.services.calls, [("restart", "app.service")])      # other.service onay bekliyor
+        self.assertEqual(self.services.calls, [("restart", "app.service")])      # other.service awaits approval
         self.assertEqual(len(d.handle_ipc("approvals", {})["approvals"]), 1)
 
     def test_ai_cannot_target_unrelated_or_protected_units(self):
@@ -80,7 +81,7 @@ class FlowTests(DaemonCase):
         d.tick()
         self.assertEqual(self.services.calls, [])
         tasks = d.store.list_tasks()
-        self.assertEqual([t["status"] for t in tasks], ["denied"])     # tek geçerli eylem: politika reddetti
+        self.assertEqual([t["status"] for t in tasks], ["denied"])     # the only valid action was rejected by policy
         self.assertEqual(len(json.loads(self.events(d)[0]["diagnosis"])["rejected"]), 2)
 
     def test_failed_fix_is_not_retried_forever(self):
@@ -92,16 +93,16 @@ class FlowTests(DaemonCase):
         for _ in range(12):
             self.clock.advance(120); d.tick()
         restarts = [c for c in self.services.calls if c[0] == "restart"]
-        self.assertLessEqual(len(restarts), 3)                          # saatlik sınır döngüyü keser
+        self.assertLessEqual(len(restarts), 3)                          # the hourly limit breaks the loop
         self.assertTrue(any(e["status"] in ("fix_failed", "gave_up") for e in self.events(d)))
         notes = [json.loads(l) for l in rd(self.paths.audit).splitlines() if '"notify"' in l]
-        self.assertTrue(any("başarısız" in n["title"] for n in notes))   # kullanıcı bilgilendirildi
+        self.assertTrue(any(n["title"] == constant.NOTIFY_FIX_FAILED for n in notes))   # the user was notified
 
     def test_manual_diagnose_via_ipc(self):
         self.fail_unit("app.service")
         d = self.make_daemon(FakeProvider([diag([RESTART])]))
         r = d.handle_ipc("diagnose", {"window": 1800})
-        self.assertEqual(r["summary"], "Servis çöktü")
+        self.assertEqual(r["summary"], "Service crashed")
         self.assertEqual(r["tasks"][0]["status"], "pending")
         self.assertEqual(self.services.calls, [])
 
@@ -123,11 +124,11 @@ class RollbackTests(DaemonCase):
         plan = diag([{"type": "edit_file", "path": conf, "old_string": "mem=64M", "new_string": "mem=1G"}])
         d = self.make_daemon(FakeProvider([plan]), allowed_roots=[root])
         d.tick()
-        self.assertEqual(rd(conf), "mem=64M\n")                # henüz onaylanmadı
+        self.assertEqual(rd(conf), "mem=64M\n")                # not approved yet
         tid = d.handle_ipc("approvals", {})["approvals"][0]["id"]
         d.handle_ipc("approve", {"id": tid})
         d.tick()
-        self.assertEqual(rd(conf), "mem=64M\n")                # servis düzelmedi -> geri alındı
+        self.assertEqual(rd(conf), "mem=64M\n")                # the service did not recover -> rolled back
         self.assertEqual(d.store.get_task(tid)["status"], "rolled_back")
 
     def test_file_edit_kept_when_service_recovers(self):
@@ -152,14 +153,14 @@ class ProviderFailureTests(DaemonCase):
         d = self.make_daemon(prov)
         d.tick()
         ev = d.store.list_events(1)[0]
-        self.assertEqual(ev["status"], "pending_diagnosis")             # olay kaybolmadı
+        self.assertEqual(ev["status"], "pending_diagnosis")             # the event is not lost
         self.assertEqual(ev["diag_attempts"], 1)
-        d.tick()                                                         # backoff dolmadan: yeniden denenmez
+        d.tick()                                                         # not retried before the backoff expires
         self.assertEqual(len(prov.calls), 1)
         self.clock.advance(31); d.tick()
         self.assertEqual(len(prov.calls), 2)
         self.clock.advance(61); d.tick()
-        self.assertEqual(d.store.list_events(1)[0]["status"], "awaiting_approval")   # sağlayıcı dönünce işlendi
+        self.assertEqual(d.store.list_events(1)[0]["status"], "awaiting_approval")   # processed once the provider returns
 
     def test_retry_after_from_provider_is_respected(self):
         self.fail_unit()
@@ -173,7 +174,7 @@ class ProviderFailureTests(DaemonCase):
     def test_gives_up_after_max_attempts_and_notifies(self):
         self.fail_unit()
         prov = FakeProvider([RuntimeError("Connection refused")])
-        d = self.make_daemon(prov, max_diagnosis_attempts=3, cooldown=10**7)  # cooldown içinde yeni olay açılmaz
+        d = self.make_daemon(prov, max_diagnosis_attempts=3, cooldown=10**7)  # no new event within the cooldown
         for _ in range(10):
             self.clock.advance(4000); d.tick()
         self.assertEqual(len(prov.calls), 3)
@@ -182,7 +183,7 @@ class ProviderFailureTests(DaemonCase):
 
     def test_malformed_ai_output_never_executes_anything(self):
         self.fail_unit()
-        for bad in ("özür dilerim", "{bozuk", json.dumps({"summary": "x"}), {"summary": "x", "severity": "info", "actions": "restart everything"}):
+        for bad in ("sorry", "{broken", json.dumps({"summary": "x"}), {"summary": "x", "severity": "info", "actions": "restart everything"}):
             self.setUp()
             d = self.make_daemon(FakeProvider([bad]), mode="auto", auto_units=["*"])
             self.fail_unit(); d.tick()
@@ -191,22 +192,22 @@ class ProviderFailureTests(DaemonCase):
 
     def test_missing_api_key_is_a_retryable_error_not_a_crash(self):
         self.fail_unit()
-        def factory(): raise RuntimeError("API anahtarı bulunamadı (401)")
+        def factory(): raise RuntimeError("no API key found (401)")
         d = LimonDaemon(self.make_cfg(), self.paths, self.platform, factory, clock=self.clock, sleep=self.clock.sleep, enable_ipc=False)
         d.start(); self.addCleanup(self._close, d)
         d.tick()
         ev = d.store.list_events(1)[0]
         self.assertEqual(ev["status"], "pending_diagnosis")
-        self.assertIn("API anahtarı", ev["note"])
+        self.assertEqual(ev["note"], constant.API_KEY_INVALID)
 
 
 class RestartRecoveryTests(DaemonCase):
     def test_pending_work_survives_daemon_restart(self):
         self.fail_unit()
-        d1 = self.make_daemon(FakeProvider([ProviderError("kapalı")]))
+        d1 = self.make_daemon(FakeProvider([ProviderError("down")]))
         d1.tick()
         d1.store.close()
-        d2 = self.make_daemon(FakeProvider([diag([RESTART])]))    # aynı durum dizini, yeni süreç
+        d2 = self.make_daemon(FakeProvider([diag([RESTART])]))    # same state directory, new process
         self.clock.advance(100)
         d2.tick()
         self.assertEqual(d2.store.list_events(1)[0]["status"], "awaiting_approval")
@@ -214,7 +215,7 @@ class RestartRecoveryTests(DaemonCase):
     def test_crash_mid_diagnosis_is_requeued(self):
         self.fail_unit()
         d1 = self.make_daemon(FakeProvider([diag()]))
-        d1.tick()  # olay kaydedildi + işlendi; şimdi çökmeyi simüle et:
+        d1.tick()  # event recorded and processed; now simulate a crash:
         eid = d1.store.list_events(1)[0]["id"]
         d1.store._db.execute("UPDATE events SET status='diagnosing' WHERE id=?", (eid,))
         d1.store.close()
@@ -227,12 +228,12 @@ class RestartRecoveryTests(DaemonCase):
         d1.tick()
         tid = d1.handle_ipc("approvals", {})["approvals"][0]["id"]
         d1.handle_ipc("approve", {"id": tid})
-        d1.store._db.execute("UPDATE tasks SET status='executing' WHERE id=?", (tid,))   # yürütme sırasında çökme
+        d1.store._db.execute("UPDATE tasks SET status='executing' WHERE id=?", (tid,))   # crash during execution
         d1.store.close()
         d2 = self.make_daemon(FakeProvider([diag()]))
         d2.tick()
         self.assertEqual(d2.store.get_task(tid)["status"], "failed")
-        self.assertEqual(self.services.calls, [])                        # sessizce TEKRAR çalıştırılmadı
+        self.assertEqual(self.services.calls, [])                        # not silently run again
 
     def test_approved_before_restart_runs_after_restart(self):
         self.fail_unit()
@@ -248,10 +249,10 @@ class RestartRecoveryTests(DaemonCase):
         self.fail_unit()
         d = self.make_daemon(FakeProvider([diag([RESTART])]))
         d.tick()
-        def broken(): raise RuntimeError("systemctl yok")
+        def broken(): raise RuntimeError("no systemctl")
         self.services.list_failed = broken
         d.tick()
-        self.assertEqual(d.store.list_events(1)[0]["status"], "awaiting_approval")   # yanlışlıkla 'resolved' olmadı
+        self.assertEqual(d.store.list_events(1)[0]["status"], "awaiting_approval")   # not marked 'resolved' by mistake
 
     def test_resolved_when_condition_clears(self):
         self.fail_unit()

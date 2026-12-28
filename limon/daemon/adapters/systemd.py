@@ -1,13 +1,12 @@
-"""systemd adaptörü (systemctl). Kabuk yok; yalnızca argv."""
+"""systemd adapter (systemctl). No shell; argv only."""
 
-import re
 from typing import Callable, Dict, List
 
+from ... import constant
 from ..proc import ProcResult, run as default_run
-from .base import ServiceManager
+from .base import ServiceManager, UNIT_NAME_PATTERN
 
 _SHOW_PROPS = "ActiveState,SubState,LoadState,Result,NRestarts,ExecMainStatus,MainPID,Description"
-_UNIT_NAME = re.compile(r"^[A-Za-z0-9:_.@\-]+\.[a-z]+$")
 
 
 class SystemdManager(ServiceManager):
@@ -27,17 +26,17 @@ class SystemdManager(ServiceManager):
     def list_failed(self) -> List[str]:
         res = self._ctl("list-units", "--state=failed", "--type=service", "--no-legend", "--plain", "--no-pager")
         if not res.ok:
-            raise RuntimeError(f"systemctl list-units başarısız: {res.err.strip()[:200]}")
+            raise RuntimeError(constant.LIST_UNITS_FAILED.format(res.err.strip()[:200]))
         units = []
         for line in res.out.splitlines():
             parts = line.replace("●", " ").replace("*", " ").split()
-            if parts and _UNIT_NAME.match(parts[0]):
+            if parts and UNIT_NAME_PATTERN.match(parts[0]):
                 units.append(parts[0])
         return units
 
     def show(self, unit: str) -> Dict[str, str]:
-        if not _UNIT_NAME.match(unit):
-            raise ValueError(f"geçersiz birim adı: {unit!r}")
+        if not UNIT_NAME_PATTERN.match(unit):
+            raise ValueError(constant.INVALID_UNIT_NAME.format(unit))
         res = self._ctl("show", unit, f"--property={_SHOW_PROPS}", "--no-pager")
         props: Dict[str, str] = {}
         for line in res.out.splitlines():
@@ -51,13 +50,13 @@ class SystemdManager(ServiceManager):
         return p.get("ActiveState") == "active" and p.get("SubState") not in ("auto-restart",)
 
     def restart(self, unit: str):
-        if not _UNIT_NAME.match(unit):
-            return False, f"geçersiz birim adı: {unit!r}"
+        if not UNIT_NAME_PATTERN.match(unit):
+            return False, constant.INVALID_UNIT_NAME.format(unit)
         res = self._ctl("restart", unit)
-        return res.ok, (res.err.strip() or res.out.strip() or "tamam")[:300]
+        return res.ok, (res.err.strip() or res.out.strip() or constant.COMMAND_OK)[:300]
 
     def reset_failed(self, unit: str):
-        if not _UNIT_NAME.match(unit):
-            return False, f"geçersiz birim adı: {unit!r}"
+        if not UNIT_NAME_PATTERN.match(unit):
+            return False, constant.INVALID_UNIT_NAME.format(unit)
         res = self._ctl("reset-failed", unit)
-        return res.ok, (res.err.strip() or res.out.strip() or "tamam")[:300]
+        return res.ok, (res.err.strip() or res.out.strip() or constant.COMMAND_OK)[:300]

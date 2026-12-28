@@ -1,18 +1,17 @@
-"""journald adaptörü (journalctl -o json)."""
+"""journald adapter (journalctl -o json)."""
 
 import json
-import re
 from typing import Callable, Dict, List, Optional
 
+from ... import constant
 from ..proc import ProcResult, run as default_run
-from .base import LogSource
+from .base import LogSource, UNIT_NAME_PATTERN
 
-_UNIT_NAME = re.compile(r"^[A-Za-z0-9:_.@\-]+\.[a-z]+$")
 
 
 def _msg(entry: dict) -> str:
     m = entry.get("MESSAGE", "")
-    if isinstance(m, list):  # ikili mesaj: bayt dizisi
+    if isinstance(m, list):  # binary message: a byte array
         try:
             return bytes(m).decode("utf-8", errors="replace")
         except (TypeError, ValueError):
@@ -63,25 +62,25 @@ class JournaldSource(LogSource):
         return ["journalctl"] + (["--user"] if self.scope == "user" else []) + ["--no-pager", "-o", "json"]
 
     def tail(self, unit: str, lines: int, since_seconds: Optional[int] = None) -> List[dict]:
-        if not _UNIT_NAME.match(unit):
-            raise ValueError(f"geçersiz birim adı: {unit!r}")
+        if not UNIT_NAME_PATTERN.match(unit):
+            raise ValueError(constant.INVALID_UNIT_NAME.format(unit))
         argv = self._base() + ["-u", unit, "-n", str(max(1, min(lines, 500)))]
         if since_seconds:
             argv += ["--since", f"-{int(since_seconds)}s"]
         res = self._run(argv, timeout=self.timeout, max_output=self.max_output)
         if not res.ok:
-            raise RuntimeError(f"journalctl başarısız: {res.err.strip()[:200]}")
+            raise RuntimeError(constant.JOURNALCTL_FAILED.format(res.err.strip()[:200]))
         return parse_entries(res.out)
 
     def error_counts(self, since_seconds: int) -> Dict[str, dict]:
         argv = self._base() + ["-p", "err", "--since", f"-{int(since_seconds)}s", "-n", "2000"]
         res = self._run(argv, timeout=self.timeout, max_output=self.max_output)
         if not res.ok:
-            raise RuntimeError(f"journalctl başarısız: {res.err.strip()[:200]}")
+            raise RuntimeError(constant.JOURNALCTL_FAILED.format(res.err.strip()[:200]))
         counts: Dict[str, dict] = {}
         for e in parse_entries(res.out):
             unit = e["unit"]
-            if not unit or not _UNIT_NAME.match(unit):
+            if not unit or not UNIT_NAME_PATTERN.match(unit):
                 continue
             c = counts.setdefault(unit, {"count": 0, "sample": ""})
             c["count"] += 1

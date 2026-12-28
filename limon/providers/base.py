@@ -1,17 +1,4 @@
-"""
-limon.providers.base
----------------------
-Tüm sağlayıcıların uyması gereken ortak arayüz.
-
-Ortak mesaj formatı (limon içinde kullanılan, sağlayıcıya-özgü DEĞİL):
-    {"role": "user"|"assistant"|"tool", "content": str, ...}
-
-chat() metodu şunu döndürür:
-    ChatResult(text=..., tool_calls=[ToolCall(id, name, arguments), ...])
-
-tool_calls boşsa, model son cevabı verdi demektir (text kullanıcıya gösterilir).
-tool_calls doluysa, agent.py bunları çalıştırıp sonucu tekrar modele gönderir.
-"""
+"Common interface and message types for all providers."
 
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -28,7 +15,7 @@ class ToolCall:
 class ChatResult:
     text: str
     tool_calls: List[ToolCall] = field(default_factory=list)
-    raw_assistant_message: Any = None  # sağlayıcıya özgü, sonraki turda geri göndermek için
+    raw_assistant_message: Any = None  # Provider-specific data to send back on the next turn.
 
 
 class BaseProvider:
@@ -43,6 +30,5 @@ class BaseProvider:
 
     def append_tool_results(self, history: List[dict], assistant_msg: Any,
                              tool_calls: List[ToolCall], results: List[str]) -> None:
-        """history listesini yerinde değiştirerek asistan mesajını ve tool
-        sonuçlarını sağlayıcıya uygun formatta ekler."""
+        "Append the assistant message and tool results in the provider's format."
         raise NotImplementedError

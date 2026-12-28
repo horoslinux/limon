@@ -1,14 +1,14 @@
-"""Sistem olaylarını toplar ve normalleştirir. Tekilleştirme/cooldown store.record_event
-içindedir; burada yalnızca parmak izi üretimi ve olay tespiti vardır."""
+"""Collects and normalizes system events. Deduplication/cooldown lives in store.record_event;
+this module only builds fingerprints and detects events."""
 
-import fnmatch
 import hashlib
-import re
 import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List
 
+from .. import constant
 from .config import DaemonConfig
+from .matching import matches_any
 from .store import Store
 
 KIND_UNIT_FAILED = "unit_failed"
@@ -17,7 +17,7 @@ KIND_ERROR_BURST = "error_burst"
 KIND_DISK = "disk_usage"
 KIND_MANUAL = "manual_diagnose"
 
-# resolve_missing yalnızca koşulu yeniden değerlendirebildiğimiz türler için kullanılır
+# resolve_missing is used only for kinds whose condition we can re-evaluate
 AUTO_RESOLVED_KINDS = (KIND_UNIT_FAILED, KIND_UNIT_FLAPPING, KIND_ERROR_BURST, KIND_DISK)
 
 
@@ -35,20 +35,16 @@ def make_fingerprint(kind: str, unit: str = "", key: str = "") -> str:
     return hashlib.sha256(f"{kind}|{unit}|{key}".encode()).hexdigest()[:24]
 
 
-def _match(name: str, patterns: List[str]) -> bool:
-    return any(fnmatch.fnmatchcase(name, p) for p in patterns)
-
-
 class EventCollector:
-    """Bir tarama turunda tüm kaynaklardan Event listesi üretir."""
+    """Builds the Event list from all sources in one scan."""
 
     def __init__(self, cfg: DaemonConfig, platform, store: Store, clock: Callable[[], float] = time.time):
         self.cfg, self.p, self.store, self.clock = cfg, platform, store, clock
 
     def _wanted(self, unit: str) -> bool:
-        if _match(unit, self.cfg.ignore_units):
+        if matches_any(unit, self.cfg.ignore_units):
             return False
-        return not self.cfg.watch_units or _match(unit, self.cfg.watch_units)
+        return not self.cfg.watch_units or matches_any(unit, self.cfg.watch_units)
 
     def collect(self) -> List[Event]:
         events: List[Event] = []
@@ -64,10 +60,10 @@ class EventCollector:
                 continue
             props = self.p.services.show(unit)
             out.append(Event(
-                KIND_UNIT_FAILED, unit, "critical", f"{unit} başarısız durumda (Result={props.get('Result', '?')})",
+                KIND_UNIT_FAILED, unit, "critical", constant.EVENT_UNIT_FAILED.format(unit, props.get('Result', '?')),
                 make_fingerprint(KIND_UNIT_FAILED, unit), {"props": props},
             ))
-        # yeniden başlama döngüsü: NRestarts taban değerinden flap_threshold kadar arttıysa
+        # restart loop: NRestarts grew by flap_threshold over the baseline
         for unit in list(self._candidate_units()):
             if not self._wanted(unit):
                 continue
@@ -81,18 +77,18 @@ class EventCollector:
             if base is None:
                 self.store.kv_set(key, str(n))
                 continue
-            if n < int(base):  # sayaç sıfırlandı
+            if n < int(base):  # the counter was reset
                 self.store.kv_set(key, str(n))
             elif n - int(base) >= self.cfg.flap_threshold:
                 out.append(Event(
-                    KIND_UNIT_FLAPPING, unit, "warning", f"{unit} sürekli yeniden başlıyor (+{n - int(base)} yeniden başlatma)",
+                    KIND_UNIT_FLAPPING, unit, "warning", constant.EVENT_UNIT_FLAPPING.format(unit, n - int(base)),
                     make_fingerprint(KIND_UNIT_FLAPPING, unit), {"props": props},
                 ))
                 self.store.kv_set(key, str(n))
         return out
 
     def _candidate_units(self):
-        # yalnızca açıkça izlenen birimlerde NRestarts takibi (tüm servisleri her turda sorgulamayalım)
+        # track NRestarts only for explicitly watched units (do not query every service each scan)
         return [u for u in self.cfg.watch_units if "*" not in u and "?" not in u]
 
     def _error_bursts(self) -> List[Event]:
@@ -102,7 +98,7 @@ class EventCollector:
                 continue
             out.append(Event(
                 KIND_ERROR_BURST, unit, "warning",
-                f"{unit}: son {self.cfg.error_burst_window // 60 or 1} dk içinde {info['count']} hata kaydı",
+                constant.EVENT_ERROR_BURST.format(unit, self.cfg.error_burst_window // 60 or 1, info['count']),
                 make_fingerprint(KIND_ERROR_BURST, unit), {"count": info["count"], "sample": info["sample"]},
             ))
         return out
@@ -117,7 +113,7 @@ class EventCollector:
             else:
                 continue
             out.append(Event(
-                KIND_DISK, "", sev, f"Disk %{d['percent']} dolu: {d['mount']}",
+                KIND_DISK, "", sev, constant.EVENT_DISK_USAGE.format(d['percent'], d['mount']),
                 make_fingerprint(KIND_DISK, "", f"{d['mount']}:{level}"), {"disk": d},
             ))
         return out

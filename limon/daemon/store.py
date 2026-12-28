@@ -1,6 +1,6 @@
-"""Kalıcı durum: olaylar, onay görevleri, eylem günlüğü, anahtar-değer. SQLite (stdlib),
-tek bağlantı + kilit; daemon yeniden başladığında kaldığı yerden devam eder.
-Audit günlüğü ayrı bir boyut-sınırlı JSONL dosyasıdır."""
+"""Persistent state: events, approval tasks, action log, key-value. SQLite (stdlib), one
+connection + lock; after a restart the daemon continues where it left off.
+The audit log is a separate size-limited JSONL file."""
 
 import json
 import os
@@ -10,6 +10,7 @@ import threading
 import time
 from typing import Any, Dict, List, Optional
 
+from .. import constant
 from .redact import safe
 
 SCHEMA_VERSION = 1
@@ -64,10 +65,10 @@ class Store:
         with self._lock:
             self._db.close()
 
-    # ---- olaylar -----------------------------------------------------------
+    # ---- events ------------------------------------------------------------
     def record_event(self, ev, cooldown: int, now: Optional[float] = None):
-        """Olayı kaydeder. (event_id, işlenmeli_mi) döndürür.
-        Tekilleştirme: aynı parmak izi açıkken ya da cooldown içindeyken yalnızca sayaç artar."""
+        """Record an event. Returns (event_id, should_process).
+        Deduplication: while the same fingerprint is open or in cooldown, only the counter grows."""
         now = time.time() if now is None else now
         with self._lock:
             row = self._db.execute(
@@ -95,7 +96,7 @@ class Store:
         return dict(r) if r else None
 
     def claim_event(self, event_id: int) -> bool:
-        """Olayı atomik olarak 'diagnosing' durumuna alır (aynı olayı iki iş parçacığı işlemesin)."""
+        """Atomically move an event to 'diagnosing' (so two threads never process the same event)."""
         with self._lock:
             n = self._db.execute(
                 "UPDATE events SET status='diagnosing' WHERE id=? AND status IN ('new','pending_diagnosis')", (event_id,)
@@ -105,7 +106,7 @@ class Store:
     def update_event(self, event_id: int, **fields) -> None:
         bad = set(fields) - _EVENT_FIELDS
         if bad:
-            raise ValueError(f"izin verilmeyen alan: {bad}")
+            raise ValueError(constant.FIELD_NOT_ALLOWED.format(bad))
         if not fields:
             return
         sets = ", ".join(f"{k}=?" for k in fields)
@@ -130,7 +131,7 @@ class Store:
         return [dict(r) for r in rows]
 
     def resolve_missing(self, kind_prefixes, active_fingerprints, now: float) -> int:
-        """Koşulu ortadan kalkan açık olayları 'resolved' yapar."""
+        """Mark open events whose condition has disappeared as 'resolved'."""
         n = 0
         with self._lock:
             rows = self._db.execute(
@@ -144,18 +145,17 @@ class Store:
         return n
 
     def recover_after_restart(self) -> Dict[str, int]:
-        """Çökme/yeniden başlatma sonrası: yarım kalan işleri güvenli duruma al.
-        - 'diagnosing' -> 'pending_diagnosis' (tekrar denenir, olay kaybolmaz)
-        - 'executing' görevler -> 'failed' (sonucu bilinmiyor; kendiliğinden TEKRAR yürütülmez)"""
+        """After a crash/restart: move unfinished work to a safe state.
+        - 'diagnosing' -> 'pending_diagnosis' (retried; the event is not lost)
+        - 'executing' tasks -> 'failed' (outcome unknown; never re-run automatically)"""
         with self._lock:
             a = self._db.execute("UPDATE events SET status='pending_diagnosis' WHERE status='diagnosing'").rowcount
             b = self._db.execute(
-                "UPDATE tasks SET status='failed', result='daemon yürütme sırasında yeniden başladı; sonuç bilinmiyor' "
-                "WHERE status='executing'"
+                "UPDATE tasks SET status='failed', result=? WHERE status='executing'", (constant.TASK_INTERRUPTED,)
             ).rowcount
         return {"events": a, "tasks": b}
 
-    # ---- görevler (onay kuyruğu) ---------------------------------------------
+    # ---- tasks (approval queue) ----------------------------------------------
     def add_task(self, event_id: int, action: dict, digest: str, risk: int, reasons: str,
                  status: str, ttl: int, now: Optional[float] = None) -> str:
         now = time.time() if now is None else now
@@ -178,13 +178,13 @@ class Store:
     def update_task(self, task_id: str, **fields) -> None:
         bad = set(fields) - _TASK_FIELDS
         if bad:
-            raise ValueError(f"izin verilmeyen alan: {bad}")
+            raise ValueError(constant.FIELD_NOT_ALLOWED.format(bad))
         sets = ", ".join(f"{k}=?" for k in fields)
         with self._lock:
             self._db.execute(f"UPDATE tasks SET {sets} WHERE id=?", (*fields.values(), task_id))
 
     def transition_task(self, task_id: str, from_status: str, to_status: str, now: Optional[float] = None) -> bool:
-        """Atomik durum geçişi (çifte onay / yarış durumlarını engeller)."""
+        """Atomic state transition (prevents double approval / races)."""
         now = time.time() if now is None else now
         with self._lock:
             n = self._db.execute(
@@ -213,7 +213,7 @@ class Store:
                 "UPDATE tasks SET status='expired', decided=? WHERE status='pending' AND expires<?", (now, now)
             ).rowcount
 
-    # ---- eylem günlüğü (hız sınırı) -------------------------------------------
+    # ---- action log (rate limiting) -------------------------------------------
     def record_action(self, unit: str, atype: str, ok: bool, now: Optional[float] = None) -> None:
         now = time.time() if now is None else now
         with self._lock:
@@ -227,7 +227,7 @@ class Store:
         with self._lock:
             return self._db.execute(q, args).fetchone()[0]
 
-    # ---- anahtar-değer ---------------------------------------------------------
+    # ---- key-value --------------------------------------------------------------
     def kv_get(self, key: str, default: Optional[str] = None) -> Optional[str]:
         with self._lock:
             r = self._db.execute("SELECT v FROM kv WHERE k=?", (key,)).fetchone()
@@ -237,7 +237,7 @@ class Store:
         with self._lock:
             self._db.execute("INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (key, value))
 
-    # ---- saklama politikası ------------------------------------------------------
+    # ---- retention ---------------------------------------------------------------
     def purge(self, retention_days: int, max_events: int, now: Optional[float] = None) -> int:
         now = time.time() if now is None else now
         cutoff = now - retention_days * 86400
@@ -258,7 +258,7 @@ class Store:
 
 
 class AuditLog:
-    """Boyut sınırlı, döndürülen JSONL işlem günlüğü (0600). Girdiler redakte edilir."""
+    """Size-limited, rotated JSONL audit log (0600). Entries are redacted."""
 
     def __init__(self, path: str, max_bytes: int = 1_000_000, backups: int = 3):
         self.path, self.max_bytes, self.backups = path, max_bytes, backups
@@ -287,4 +287,4 @@ class AuditLog:
                 with os.fdopen(fd, "a", encoding="utf-8") as f:
                     f.write(line)
             except OSError:
-                pass  # günlük yazılamıyorsa daemon'ı düşürme
+                pass  # do not bring the daemon down if the log cannot be written

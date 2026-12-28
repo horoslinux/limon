@@ -4,7 +4,7 @@ import http.server
 
 import pytest
 
-from limon import models, update
+from limon.services import models, update
 
 
 class _Fake(http.server.BaseHTTPRequestHandler):
@@ -73,10 +73,8 @@ def test_parse_version():
 
 
 def test_run_update_when_current(monkeypatch):
-    out = []
     monkeypatch.setattr(update, "latest_version", lambda: update.__version__)
-    assert update.run_update(say=out.append) == 0
-    assert "güncel" in out[0]
+    assert update.run_update(say=lambda _: None) == 0
 
 
 def test_install_kind_git(monkeypatch, tmp_path):

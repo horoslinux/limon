@@ -1,11 +1,9 @@
-"""
-limon.daemon
+"""limon.daemon
 ------------
-Arka planda çalışan, sistem olaylarına (systemd/journald) tepki veren AI sistem ajanı.
+A background AI system agent that reacts to system events (systemd/journald).
 
-Tasarım ilkeleri:
-  - Provider katmanından bağımsız gözlem/yürütme (adapters/), AI yalnızca teşhis üretir.
-  - AI çıktısı asla doğrudan kabuğa gitmez: tipli eylemler (actions.py) -> politika (policy.py)
-    -> onay (approvals.py) -> yürütücü (executor.py).
-  - Varsayılan mod "report": hiçbir şey kendiliğinden uygulanmaz.
-"""
+Design principles:
+  - Observation/execution (adapters/) is independent of the provider layer; the AI only diagnoses.
+  - AI output never goes straight to a shell: typed actions (actions.py) -> policy (policy.py)
+    -> approval (approvals.py) -> executor (executor.py).
+  - The default mode is "report": nothing is applied on its own."""

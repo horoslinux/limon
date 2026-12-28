@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 from daemon_fakes import DaemonCase, rd
+from limon import constant
 from limon.daemon import install as inst
 from limon.daemon.cli import parse_duration
 from limon.daemon.config import DEFAULT_PROTECTED, from_cfg
@@ -18,9 +19,9 @@ class UnitFileTests(unittest.TestCase):
         for needed in ("Restart=on-failure", "NoNewPrivileges=yes", "WantedBy=default.target", "UMask=0077",
                        "StateDirectory=limon", "RuntimeDirectory=limon", "daemon run --scope user"):
             self.assertIn(needed, u)
-        self.assertNotIn("User=", u)                       # kullanıcı oturumunda servis kullanıcısı yok
-        self.assertNotIn("ProtectHome", u)                 # kullanıcı yapılandırmasını okuyabilmeli
-        for d in inst._SYSTEM_ONLY_HARDENING:              # kullanıcı yöneticisi uygulayamayabilir
+        self.assertNotIn("User=", u)                       # no service user in a user session
+        self.assertNotIn("ProtectHome", u)                 # must be able to read the user config
+        for d in inst._SYSTEM_ONLY_HARDENING:              # a user manager may not be able to apply these
             self.assertNotIn(d, u)
             self.assertIn(d, inst.render_unit("system", "/opt/limon/bin/python"))
 
@@ -54,10 +55,10 @@ class UnitFileTests(unittest.TestCase):
         with self.assertRaises(inst.InstallError):
             inst.render_polkit_rule([])
         with self.assertRaises(inst.InstallError):
-            inst.render_polkit_rule(["*"])    # joker yok
+            inst.render_polkit_rule(["*"])    # no wildcard
 
 
-@unittest.skipUnless(hasattr(os, "geteuid"), "systemd kurulumu yalnızca POSIX")
+@unittest.skipUnless(hasattr(os, "geteuid"), "systemd installation is POSIX only")
 class InstallerTests(DaemonCase):
     def setUp(self):
         super().setUp()
@@ -78,13 +79,13 @@ class InstallerTests(DaemonCase):
         out1 = self.installer().install()
         path = inst.unit_path("user")
         self.assertTrue(os.path.exists(path))
-        self.assertTrue(any("unit yazıldı" in l for l in out1))
+        self.assertIn(constant.UNIT_WRITTEN.format(path), out1)
         first = rd(path)
         out2 = self.installer().install()
-        self.assertTrue(any("zaten güncel" in l for l in out2))
+        self.assertIn(constant.UNIT_UP_TO_DATE.format(path), out2)
         self.assertEqual(rd(path), first)
         self.assertIn(["systemctl", "--user", "enable", "limon-daemon.service"], self.calls)
-        self.assertNotIn(["systemctl", "--user", "restart", "limon-daemon.service"], self.calls)  # kendiliğinden başlatmaz
+        self.assertNotIn(["systemctl", "--user", "restart", "limon-daemon.service"], self.calls)  # does not start on its own
         self.assertEqual([f for f in os.listdir(os.path.dirname(path)) if f.startswith(".limon")], [])
 
     def test_uninstall_removes_unit_but_keeps_state_unless_purged(self):
@@ -93,10 +94,10 @@ class InstallerTests(DaemonCase):
         out = self.installer().uninstall(purge=False, state_dir=state)
         self.assertFalse(os.path.exists(inst.unit_path("user")))
         self.assertTrue(os.path.isdir(state))
-        self.assertTrue(any("korundu" in l for l in out))
+        self.assertIn(constant.STATE_KEPT.format(state), out)
         self.installer().uninstall(purge=True, state_dir=state)
         self.assertFalse(os.path.exists(state))
-        self.installer().uninstall()          # tekrar çalıştırmak hata vermez
+        self.installer().uninstall()          # running it again is not an error
 
     def test_user_scope_refuses_root(self):
         with mock.patch("limon.daemon.install.os.geteuid", return_value=0):
@@ -153,11 +154,11 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(c.auto_units, [])
         self.assertEqual(c.scope, "user")
         self.assertLessEqual(c.auto_max_risk, 5)
-        self.assertEqual(from_cfg({"daemon": "bozuk"}).mode, "report")
+        self.assertEqual(from_cfg({"daemon": "broken"}).mode, "report")
 
     def test_existing_config_without_daemon_section_works(self):
         from limon import config as cfgmod
-        self.assertNotIn("daemon", cfgmod.DEFAULTS)    # mevcut config biçimi değişmedi
+        self.assertNotIn("daemon", cfgmod.DEFAULTS)    # the existing config format is unchanged
         self.assertEqual(from_cfg(dict(cfgmod.DEFAULTS)).mode, "report")
 
 
@@ -178,14 +179,14 @@ class CliCompatTests(unittest.TestCase):
     def test_daemon_subcommands_have_help(self):
         for args in (("daemon", "start", "-h"), ("daemon", "install", "-h"), ("diagnose", "-h"), ("approve", "-h")):
             self.assertEqual(self.run_cli(*args).returncode, 0, args)
-        self.assertNotEqual(self.run_cli("daemon").returncode, 0)    # alt komut zorunlu
+        self.assertNotEqual(self.run_cli("daemon").returncode, 0)    # a subcommand is required
 
     def test_daemon_commands_do_not_trigger_setup_wizard(self):
         with __import__("tempfile").TemporaryDirectory() as d:
             env = {"HOME": d, "XDG_STATE_HOME": d, "XDG_RUNTIME_DIR": d, "LIMON_CONFIG_DIR": os.path.join(d, "c")}
             r = self.run_cli("approvals", env=env)
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-            self.assertNotIn("Sağlayıcı seç", r.stdout)
+            self.assertNotIn(constant.SELECT_A_PROVIDER, r.stdout)
             r = self.run_cli("events", env=env)
             self.assertEqual(r.returncode, 0)
 
@@ -200,7 +201,7 @@ class CliCompatTests(unittest.TestCase):
 
 
 class ProcTests(unittest.TestCase):
-    @unittest.skipIf(os.name == "nt", "posix süreç grubu")
+    @unittest.skipIf(os.name == "nt", "POSIX process group")
     def test_timeout_kills_process_group(self):
         t = time.time()
         r = run([sys.executable, "-c", "import time; time.sleep(30)"], timeout=1)
@@ -214,15 +215,15 @@ class ProcTests(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "posix")
     def test_no_shell_and_minimal_env(self):
-        r = run([sys.executable, "-c", "import os; print(os.environ.get('ANTHROPIC_API_KEY','yok'))"],
+        r = run([sys.executable, "-c", "import os; print(os.environ.get('ANTHROPIC_API_KEY','missing'))"],
                 env=None, timeout=10)
-        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-gizli-deger-123456789"}):
-            r = run([sys.executable, "-c", "import os; print(os.environ.get('ANTHROPIC_API_KEY','yok'))"], timeout=10)
-        self.assertEqual(r.out.strip(), "yok")                  # API anahtarı alt sürece geçmez
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-ant-secret-value-123456789"}):
+            r = run([sys.executable, "-c", "import os; print(os.environ.get('ANTHROPIC_API_KEY','missing'))"], timeout=10)
+        self.assertEqual(r.out.strip(), "missing")                  # the API key is not passed to the subprocess
         r = run(["echo", "a; touch /tmp/limon_pwned"], timeout=5)
         self.assertEqual(r.out.strip(), "a; touch /tmp/limon_pwned")
         self.assertFalse(os.path.exists("/tmp/limon_pwned"))
-        self.assertEqual(run(["bu-komut-yok-xyz"], timeout=2).rc, 127)
+        self.assertEqual(run(["no-such-command-xyz"], timeout=2).rc, 127)
 
 
 if __name__ == "__main__":

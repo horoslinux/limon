@@ -8,10 +8,11 @@ import shutil
 import unittest
 
 from daemon_fakes import rd, wr
+from limon import constant
 from limon.daemon.ipc import IPCError, IPCServer, MAX_REQUEST_BYTES, request, validate_request
 from limon.daemon.paths import Paths
 
-posix = unittest.skipUnless(sys.platform.startswith("linux"), "Unix domain socket + SO_PEERCRED yalnızca Linux")
+posix = unittest.skipUnless(sys.platform.startswith("linux"), "Unix domain socket + SO_PEERCRED are Linux only")
 
 
 class ValidateTests(unittest.TestCase):
@@ -63,8 +64,8 @@ class ServerTests(unittest.TestCase):
     def test_unauthorized_peer_is_rejected_before_reading(self):
         self.srv._peer_check = lambda conn: False
         r = self.raw(b'{"op":"approve","params":{"id":"deadbeef"}}\n')
-        self.assertFalse(r["ok"]); self.assertIn("yetkisiz", r["error"])
-        self.assertEqual(self.seen, [])  # işleyiciye hiç ulaşmadı
+        self.assertFalse(r["ok"]); self.assertEqual(r["error"], constant.IPC_UNAUTHORIZED)
+        self.assertEqual(self.seen, [])  # never reached the handler
 
     def test_default_peer_check_allows_same_user(self):
         self.assertTrue(request(self.paths, "ping", timeout=3))
@@ -76,7 +77,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.seen, [])
 
     def test_handler_errors_do_not_crash_server(self):
-        def boom(op, p): raise RuntimeError("patladı")
+        def boom(op, p): raise RuntimeError("boom")
         self.srv.handler = boom
         with self.assertRaises(RuntimeError): request(self.paths, "ping", timeout=3)
         self.srv.handler = lambda op, p: {"ok": 1}
@@ -86,16 +87,16 @@ class ServerTests(unittest.TestCase):
         with self.assertRaises(IPCError):
             IPCServer(self.paths, lambda o, p: {}).start()
         self.srv.stop()
-        # ölü soket dosyası bırak
+        # leave a dead socket file
         s = socket.socket(socket.AF_UNIX); s.bind(self.paths.socket); s.close()
         srv2 = IPCServer(self.paths, lambda o, p: {"v": 2}); srv2.start(); self.addCleanup(srv2.stop)
         self.assertEqual(request(self.paths, "ping", timeout=3), {"v": 2})
 
     def test_non_socket_file_is_never_deleted(self):
         self.srv.stop()
-        wr(self.paths.socket, "önemli")
+        wr(self.paths.socket, "important")
         with self.assertRaises(IPCError): IPCServer(self.paths, lambda o, p: {}).start()
-        self.assertEqual(rd(self.paths.socket), "önemli")
+        self.assertEqual(rd(self.paths.socket), "important")
 
     def test_client_error_when_daemon_absent(self):
         self.srv.stop()

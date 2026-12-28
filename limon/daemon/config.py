@@ -1,5 +1,5 @@
-"""Daemon ayarları: ana config.json içindeki "daemon" bölümü. Eksik/bozuk değerler
-güvenli varsayılana döner ve sınırlara kırpılır."""
+"""Daemon settings: the "daemon" section of the main config.json. Missing or broken values
+fall back to safe defaults and are clamped to limits."""
 
 from dataclasses import dataclass, field, fields
 from typing import List
@@ -16,10 +16,10 @@ DEFAULT_PROTECTED = [
 @dataclass
 class DaemonConfig:
     scope: str = "user"                 # user | system
-    mode: str = "report"                # off: yalnızca olay izle | report: teşhis + onay kuyruğu | auto: izinli düşük riskli eylemler onaysız
+    mode: str = "report"                # off: watch events only | report: diagnose + approval queue | auto: allowed low-risk actions run unapproved
     poll_interval: int = 30
-    cooldown: int = 3600                # aynı olay için yeniden işleme bekleme süresi (sn)
-    watch_units: List[str] = field(default_factory=list)    # boş = tüm başarısız servisler
+    cooldown: int = 3600                # wait before the same event is processed again (seconds)
+    watch_units: List[str] = field(default_factory=list)    # empty = all failed services
     ignore_units: List[str] = field(default_factory=list)
     journal_lines: int = 60
     journal_max_chars: int = 6000
@@ -37,22 +37,22 @@ class DaemonConfig:
     approval_ttl: int = 86400
     auto_actions: List[str] = field(default_factory=lambda: ["reset_failed", "restart_service"])
     auto_max_risk: int = 3
-    auto_units: List[str] = field(default_factory=list)     # boş = hiçbir servis için otomatik eylem yok
+    auto_units: List[str] = field(default_factory=list)     # empty = no automatic action for any service
     protected_units: List[str] = field(default_factory=lambda: list(DEFAULT_PROTECTED))
-    allowed_roots: List[str] = field(default_factory=list)  # edit_file için izinli kök dizinler (boş = kapalı)
+    allowed_roots: List[str] = field(default_factory=list)  # root directories allowed for edit_file (empty = disabled)
     retention_days: int = 14
     max_events: int = 2000
     audit_max_bytes: int = 1_000_000
     audit_backups: int = 3
     verify_delay: int = 5
-    ipc_group: str = ""                 # boş: yalnızca daemon'ı çalıştıran kullanıcı
+    ipc_group: str = ""                 # empty: only the user running the daemon
     command_timeout: int = 20
     command_max_output: int = 200_000
     danger_threshold: int = 5
-    # İnternet araması (varsayılan KAPALI; sorgular üçüncü tarafa gider)
+    # Web search (OFF by default; queries go to a third party)
     web_search: str = "off"             # off | searxng | brave
-    web_search_url: str = ""            # searxng örnek adresi (ör. http://localhost:8080)
-    web_search_max_rounds: int = 2      # teşhis başına en fazla arama turu
+    web_search_url: str = ""            # searxng instance address (e.g. http://localhost:8080)
+    web_search_max_rounds: int = 2      # maximum search rounds per diagnosis
     web_search_daily_limit: int = 30
     web_search_results: int = 5
 
@@ -103,7 +103,7 @@ def from_cfg(cfg: dict) -> DaemonConfig:
         dc.web_search = "off"
     if dc.disk_crit <= dc.disk_warn:
         dc.disk_crit = min(100, dc.disk_warn + 5)
-    # korumalı liste yalnızca genişletilebilir: kullanıcı eklemeleri varsayılanlara eklenir
+    # the protected list can only be extended: defaults are added to the user's entries
     for pat in DEFAULT_PROTECTED:
         if pat not in dc.protected_units:
             dc.protected_units.append(pat)

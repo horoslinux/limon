@@ -1,10 +1,11 @@
-"""Platform seçimi. Yalnızca Linux + systemd desteklenir; diğerleri açık hata verir."""
+"""Platform selection. Only Linux + systemd is supported; others fail with a clear error."""
 
 import os
 import shutil
 import sys
 from dataclasses import dataclass
 
+from ... import constant
 from .base import HealthProbe, LogSource, ServiceManager, UnsupportedPlatformError
 from .journald import JournaldSource
 from .system import SystemProbe
@@ -19,23 +20,21 @@ class Platform:
 
 
 def systemd_available() -> bool:
-    # sd_booted(): bu dizin yalnızca systemd ile açılmış sistemlerde vardır
+    # sd_booted(): this directory exists only on systems booted with systemd
     return os.path.isdir("/run/systemd/system") and shutil.which("systemctl") is not None
 
 
 def check_supported() -> None:
     if not sys.platform.startswith("linux"):
         raise UnsupportedPlatformError(
-            f"limon daemon şimdilik yalnızca Linux + systemd üzerinde çalışır (bu sistem: {sys.platform}). "
-            "macOS (launchd), Windows ve OpenRC için adaptör henüz yok."
+            constant.PLATFORM_LINUX_ONLY.format(sys.platform)
         )
     if not systemd_available():
         raise UnsupportedPlatformError(
-            "Bu sistemde systemd bulunamadı (/run/systemd/system yok veya 'systemctl' kurulu değil). "
-            "limon daemon systemd gerektirir; OpenRC/runit desteği henüz eklenmedi."
+            constant.PLATFORM_NO_SYSTEMD
         )
     if not shutil.which("journalctl"):
-        raise UnsupportedPlatformError("'journalctl' bulunamadı; journald olmadan log izlenemez.")
+        raise UnsupportedPlatformError(constant.PLATFORM_NO_JOURNALCTL)
 
 
 def detect_platform(cfg) -> Platform:

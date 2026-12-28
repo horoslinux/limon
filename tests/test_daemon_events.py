@@ -8,7 +8,7 @@ from limon.daemon.store import AuditLog, Store
 
 
 def ev(unit="a.service", kind=KIND_UNIT_FAILED):
-    return Event(kind, unit, "critical", f"{unit} başarısız", make_fingerprint(kind, unit), {})
+    return Event(kind, unit, "critical", f"{unit} failed", make_fingerprint(kind, unit), {})
 
 
 class DedupTests(DaemonCase):
@@ -29,11 +29,11 @@ class DedupTests(DaemonCase):
     def test_cooldown_blocks_reprocessing_then_allows(self):
         eid, _ = self.store.record_event(ev(), 600, 100)
         self.store.update_event(eid, status="reported", last_processed=100)
-        _, p = self.store.record_event(ev(), 600, 300)   # cooldown içinde
+        _, p = self.store.record_event(ev(), 600, 300)   # within the cooldown
         self.assertFalse(p)
-        eid3, p = self.store.record_event(ev(), 600, 800)  # cooldown geçti
+        eid3, p = self.store.record_event(ev(), 600, 800)  # cooldown has passed
         self.assertTrue(p)
-        self.assertNotEqual(eid3, eid)  # geçmiş korunur, yeni kayıt açılır
+        self.assertNotEqual(eid3, eid)  # history is kept, a new record is opened
 
     def test_resolved_then_quick_recurrence_is_suppressed(self):
         eid, _ = self.store.record_event(ev(), 600, 100)
@@ -95,7 +95,7 @@ class CollectorTests(DaemonCase):
     def test_flapping_uses_restart_counter_delta(self):
         c = self.collector(watch_units=["x.service"], flap_threshold=3)
         self.services.props["x.service"] = {"ActiveState": "active", "NRestarts": "1"}
-        self.assertEqual(c.collect(), [])  # taban değer alınır
+        self.assertEqual(c.collect(), [])  # records the baseline
         self.services.props["x.service"] = {"ActiveState": "active", "NRestarts": "5"}
         events = c.collect()
         self.assertEqual([e.kind for e in events], ["unit_flapping"])
@@ -107,7 +107,7 @@ class RetentionTests(DaemonCase):
         st = Store(self.paths.db); self.addCleanup(st.close)
         old, _ = st.record_event(ev("old.service"), 1, 100)
         st.update_event(old, status="reported")
-        openev, _ = st.record_event(ev("open.service"), 1, 100)   # new = açık
+        openev, _ = st.record_event(ev("open.service"), 1, 100)   # new = open
         st.purge(retention_days=1, max_events=1000, now=100 + 5 * 86400)
         self.assertIsNone(st.get_event(old))
         self.assertIsNotNone(st.get_event(openev))
@@ -116,7 +116,7 @@ class RetentionTests(DaemonCase):
         os.makedirs(self.paths.state_dir)
         a = AuditLog(self.paths.audit, max_bytes=2000, backups=2)
         for i in range(200):
-            a.write("x", msg=f"satır {i} api_key=sk-ant-ABCDEFGHIJKLMNOPQRSTUV")
+            a.write("x", msg=f"line {i} api_key=sk-ant-ABCDEFGHIJKLMNOPQRSTUV")
         files = [f for f in os.listdir(self.paths.state_dir) if f.startswith("audit.jsonl")]
         self.assertLessEqual(len(files), 3)
         total = sum(os.path.getsize(os.path.join(self.paths.state_dir, f)) for f in files)

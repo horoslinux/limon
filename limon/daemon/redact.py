@@ -1,11 +1,13 @@
-"""Hassas veri filtreleme. Sağlayıcıya giden / diske yazılan her metin buradan geçer.
-Filtre 'en iyi çaba'dır; asıl koruma, sağlayıcıya ortam değişkeni ve dosya içeriğinin
-hiç gönderilmemesidir."""
+"""Sensitive data filtering. All text sent to the provider or written to disk passes through here.
+The filter is best effort; the real protection is never sending environment variables or file
+contents to the provider."""
 
 import re
 from typing import List, Tuple
 
-_PLACEHOLDER = "[GİZLENDİ]"
+from .. import constant
+
+_PLACEHOLDER = constant.REDACTED
 
 _PATTERNS: List[Tuple[re.Pattern, str]] = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S), _PLACEHOLDER),
@@ -36,13 +38,13 @@ def redact(text: str) -> str:
 
 
 def clip(text: str, max_chars: int, keep_tail: bool = True) -> str:
-    """Boyut sınırı; log için sondaki (en yeni) kısım korunur."""
+    """Size limit; for logs the tail (newest part) is kept."""
     if len(text) <= max_chars:
         return text
     cut = len(text) - max_chars
     if keep_tail:
-        return f"[… {cut} karakter kırpıldı …]\n" + text[-max_chars:]
-    return text[:max_chars] + f"\n[… {cut} karakter kırpıldı …]"
+        return constant.CLIPPED_HEAD.format(cut) + text[-max_chars:]
+    return text[:max_chars] + constant.CLIPPED_TAIL.format(cut)
 
 
 def safe(text: str, max_chars: int, keep_tail: bool = True) -> str:

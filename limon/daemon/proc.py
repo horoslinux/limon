@@ -1,11 +1,13 @@
-"""Güvenli alt süreç çalıştırma: kabuk yok (argv listesi), zaman aşımı, çıktı sınırı,
-süreç grubu temizliği ve minimal ortam."""
+"""Safe subprocess execution: no shell (argv list), timeout, output limit,
+process group cleanup and a minimal environment."""
 
 import os
 import subprocess
 import threading
 from dataclasses import dataclass
 from typing import Callable, List, Optional
+
+from .. import constant
 
 _ENV_KEEP = ("PATH", "LANG", "LC_ALL", "HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS")
 
@@ -41,9 +43,9 @@ def _drain(stream, cap: int, sink: list, flag: list):
 
 def run(argv: List[str], timeout: int = 20, max_output: int = 200_000, env: Optional[dict] = None) -> ProcResult:
     if not argv or not all(isinstance(a, str) for a in argv):
-        raise ValueError("argv boş olamaz ve yalnızca metin içermeli")
+        raise ValueError(constant.PROC_BAD_ARGV)
     base_env = {k: os.environ[k] for k in _ENV_KEEP if k in os.environ}
-    base_env.setdefault("LANG", "C.UTF-8")
+    base_env.setdefault("LANG", "constant.UTF-8")
     base_env.update(env or {})
     try:
         p = subprocess.Popen(
@@ -51,7 +53,7 @@ def run(argv: List[str], timeout: int = 20, max_output: int = 200_000, env: Opti
             env=base_env, start_new_session=True,
         )
     except OSError as e:
-        return ProcResult(rc=127, out="", err=f"çalıştırılamadı: {e}")
+        return ProcResult(rc=127, out="", err=constant.PROC_EXEC_FAILED.format(e))
     out_b, err_b, flag = [], [], [False]
     threads = [
         threading.Thread(target=_drain, args=(p.stdout, max_output, out_b, flag), daemon=True),
@@ -71,7 +73,7 @@ def run(argv: List[str], timeout: int = 20, max_output: int = 200_000, env: Opti
         p.wait()
     for t in threads:
         t.join(timeout=2)
-    for stream in (p.stdout, p.stderr):  # uzun ömürlü daemon'da dosya tanıtıcısı sızmasın
+    for stream in (p.stdout, p.stderr):  # do not leak file descriptors in a long-lived daemon
         try:
             stream.close()
         except OSError:

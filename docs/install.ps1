@@ -1,82 +1,63 @@
-<#
-.SYNOPSIS
-    limon - tek komutla kurulum (Windows). git gerekmez.
-
-.EXAMPLE
-    irm https://horoslinux.github.io/limon/install.ps1 | iex
-.EXAMPLE
-    $env:LIMON_EXTRAS = "claude"; irm https://horoslinux.github.io/limon/install.ps1 | iex
-
-.NOTES
-    Kodlari %USERPROFILE%\.limon\src altina indirir, sanal ortami %USERPROFILE%\.limon\venv
-    icinde kurar. Ayni komutu tekrar calistirmak gunceller.
-    Surum: varsayilan olarak GitHub'daki SON SURUM etiketi kurulur (yayin yoksa main dali).
-    Ortam degiskenleri: LIMON_EXTRAS (varsayilan all), LIMON_HOME,
-                        LIMON_REF (etiket/dal, or. v0.2.0 veya main)
-#>
-
+param(
+    [string]$Extras = $(if ($env:LIMON_EXTRAS) { $env:LIMON_EXTRAS } else { "all" }),
+    [string]$VenvDir = (Join-Path $(if ($env:LIMON_HOME) { $env:LIMON_HOME } else { Join-Path $HOME ".limon" }) "venv"),
+    [switch]$NoVenv
+)
 $ErrorActionPreference = "Stop"
-$ProgressPreference = "SilentlyContinue"   # Windows PowerShell 5.1'de indirmeyi cok yavaslatir
-try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch {}
-
-$Repo   = "horoslinux/limon"
-$Ref    = $env:LIMON_REF
-$Extras = if ($env:LIMON_EXTRAS) { $env:LIMON_EXTRAS } else { "all" }
-$Home2  = if ($env:LIMON_HOME)   { $env:LIMON_HOME }   else { Join-Path $env:USERPROFILE ".limon" }
-if (-not $Ref) {
-    try {
-        $Ref = (Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -TimeoutSec 10).tag_name
-    } catch { $Ref = $null }
-    if (-not $Ref) { $Ref = "main" }
+$Python = $null
+$Prefix = @()
+foreach ($Candidate in @("py", "python", "python3")) {
+    if (-not (Get-Command $Candidate -ErrorAction SilentlyContinue)) { continue }
+    $ArgsPrefix = @()
+    if ($Candidate -eq "py") { $ArgsPrefix = @("-3") }
+    & $Candidate @ArgsPrefix -c "import sys; sys.exit(sys.version_info < (3, 9))"
+    if ($LASTEXITCODE -eq 0) { $Python = $Candidate; $Prefix = $ArgsPrefix; break }
 }
-$Url    = "https://github.com/$Repo/archive/$Ref.zip"
-
-$Tmp = Join-Path ([IO.Path]::GetTempPath()) ("limon-" + [Guid]::NewGuid().ToString("N"))
-New-Item -ItemType Directory -Force -Path $Tmp | Out-Null
-
+if (-not $Python) { throw "Python 3.9+ is required." }
+$TempDir = $null
 try {
-    Write-Host "==> limon indiriliyor ($Repo@$Ref)..." -ForegroundColor Green
-    $Zip = Join-Path $Tmp "limon.zip"
-    Invoke-WebRequest -Uri $Url -OutFile $Zip -UseBasicParsing
-    Expand-Archive -Path $Zip -DestinationPath (Join-Path $Tmp "out") -Force
-
-    $Extracted = Get-ChildItem (Join-Path $Tmp "out") -Directory | Select-Object -First 1
-    if (-not $Extracted -or -not (Test-Path (Join-Path $Extracted.FullName "pyproject.toml"))) {
-        throw "Indirilen arsiv beklenen yapida degil."
+    $Source = $null
+    $LocalSource = if ($PSScriptRoot) { Split-Path -Parent $PSScriptRoot } else { $null }
+    if ($LocalSource -and (Test-Path (Join-Path $LocalSource "pyproject.toml"))) {
+        $Source = $LocalSource
+    } else {
+        if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw "Git is required." }
+        $Release = Invoke-RestMethod -Uri "https://api.github.com/repos/horoslinux/limon/releases/latest" -Headers @{"User-Agent" = "limon-installer"}
+        if ($Release.tag_name -notmatch '^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') {
+            throw "No valid stable release tag was found."
+        }
+        $TempDir = Join-Path ([IO.Path]::GetTempPath()) ("limon-" + [guid]::NewGuid().ToString())
+        New-Item -ItemType Directory -Path $TempDir | Out-Null
+        $Source = Join-Path $TempDir "source"
+        & git clone --depth 1 --branch $Release.tag_name https://github.com/horoslinux/limon.git $Source
+        if ($LASTEXITCODE -ne 0) { throw "Could not download the repository." }
     }
-
-    New-Item -ItemType Directory -Force -Path $Home2 | Out-Null
-    $Src = Join-Path $Home2 "src"
-    if (Test-Path $Src) { Remove-Item $Src -Recurse -Force }
-    Move-Item $Extracted.FullName $Src
-    Write-Host "==> Kodlar yerlestirildi: $Src" -ForegroundColor Green
-
-    # Eski surumlerde depo kokunde install.ps1 olmayabilir; bu durumda main dalindan al.
-    $RepoInstall = Join-Path $Src "install.ps1"
-    if (-not (Test-Path $RepoInstall)) {
-        Write-Host "==> install.ps1 arsivde yok; main dalindan indiriliyor..." -ForegroundColor Yellow
-        $RawInstall = "https://raw.githubusercontent.com/$Repo/main/install.ps1"
-        Invoke-WebRequest -Uri $RawInstall -OutFile $RepoInstall -UseBasicParsing
+    if (-not $NoVenv) {
+        & $Python @Prefix -m venv $VenvDir
+        if ($LASTEXITCODE -ne 0) { throw "Could not create the virtual environment." }
+        $VenvDir = (Resolve-Path $VenvDir).Path
+        $Python = Join-Path $VenvDir "Scripts\python.exe"
+        $Prefix = @()
     }
-
-    # Asil kurulumu depodaki install.ps1 yapar. Betik dosyasi calistirma politikasina
-    # takilmasin diye ayri bir powershell sureci ve -ExecutionPolicy Bypass kullanilir.
-    $Venv = Join-Path $Home2 "venv"
-    $Exe = if (Get-Command powershell.exe -ErrorAction SilentlyContinue) { "powershell.exe" } else { "pwsh" }
-    & $Exe -NoProfile -ExecutionPolicy Bypass -File $RepoInstall -Extras $Extras -VenvDir $Venv
-    if ($LASTEXITCODE -ne 0) { throw "Kurulum basarisiz oldu (cikis kodu: $LASTEXITCODE)." }
-
-    # PATH degisikligi bu pencerede de gecerli olsun (iex ayni oturumda calisir)
-    $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" +
-                [Environment]::GetEnvironmentVariable("Path", "User")
-    if (Get-Command limon -ErrorAction SilentlyContinue) {
-        Write-Host "==> 'limon' komutu bu pencerede hazir." -ForegroundColor Green
+    $Spec = $Source
+    if ($Extras) { $Spec = "${Source}[$Extras]" }
+    & $Python @Prefix -m pip install --upgrade $Spec
+    if ($LASTEXITCODE -ne 0) { throw "Package installation failed." }
+    if (-not $NoVenv) {
+        [IO.File]::WriteAllText((Join-Path $VenvDir ".limon-extras"), $Extras)
+        $InstallHome = Split-Path -Parent $VenvDir
+        Copy-Item -LiteralPath (Join-Path $Source "docs/uninstall.ps1") -Destination (Join-Path $InstallHome "uninstall.ps1") -Force
+        # Add the environment's Scripts directory to PATH.
+        $Scripts = Join-Path $VenvDir "Scripts"
+        $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+        $Entries = @($UserPath -split ";" | Where-Object { $_ })
+        if ($Entries -notcontains $Scripts) {
+            [Environment]::SetEnvironmentVariable("Path", (($Entries + $Scripts) -join ";"), "User")
+        }
     }
-}
-catch {
-    # exit kullanmak, irm | iex ile calistirildiginda pencereyi kapatabilir.
-    throw "Kurulum basarisiz: $_"
-}
-finally {
-    Remove-Item $Tmp -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Host "Installation complete. Run limon config in a new terminal."
+} finally {
+    if ($TempDir -and (Test-Path -LiteralPath $TempDir)) {
+        Remove-Item -LiteralPath $TempDir -Recurse -Force
+    }
 }

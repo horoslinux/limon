@@ -1,10 +1,11 @@
 import json
+from .. import constant
 from typing import List
 from .base import BaseProvider, ChatResult, ToolCall
 
 try:
     import openai
-except ImportError:  # opsiyonel bağımlılık
+except ImportError:  # Optional dependency.
     openai = None
 
 
@@ -14,9 +15,7 @@ class OpenAIProvider(BaseProvider):
     def __init__(self, api_key: str, model: str, **kwargs):
         super().__init__(api_key, model, **kwargs)
         if openai is None:
-            raise RuntimeError(
-                "openai package is not installed. Install it with: pip install openai"
-            )
+            raise RuntimeError(constant.OPENAI_NOT_INSTALLED)
         self.client = openai.OpenAI(api_key=api_key)
 
     def _convert_tools(self, tools: List[dict]) -> List[dict]:

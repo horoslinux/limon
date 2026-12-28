@@ -1,11 +1,12 @@
-"""Onay bekleyen işlemler. Etkileşimli terminal yoktur: görevler kalıcı kuyruğa konur,
-kullanıcı başka bir terminalden `limon approve <id>` ile onaylar. Onay, eylemin parmak
-iziyle (digest) bağlıdır; kayıt değiştirilirse yürütülmez."""
+"""Actions awaiting approval. There is no interactive terminal: tasks go into a persistent queue
+and the user approves them from another terminal with `limon approve <id>`. The approval is bound
+to the action's fingerprint (digest); if the record is changed, it is not executed."""
 
 import json
 import time
-from typing import Callable, List, Optional
+from typing import Callable, List
 
+from .. import constant
 from .actions import Action, ActionError, parse_action
 from .store import Store
 
@@ -31,24 +32,24 @@ class Approvals:
         self.store.expire_tasks(self.clock())
         t = self.store.get_task(task_id)
         if not t:
-            raise ApprovalError(f"görev bulunamadı: {task_id}")
+            raise ApprovalError(constant.TASK_NOT_FOUND.format(task_id))
         if t["status"] != "pending":
-            raise ApprovalError(f"görev bekleyen durumda değil (durum: {t['status']})")
+            raise ApprovalError(constant.TASK_NOT_PENDING.format(t['status']))
         try:
             if parse_action(json.loads(t["action"])).digest() != t["digest"]:
-                raise ApprovalError("görev kaydı değiştirilmiş (parmak izi uyuşmuyor); onaylanamaz")
+                raise ApprovalError(constant.TASK_TAMPERED)
         except (ActionError, ValueError):
-            raise ApprovalError("görevdeki eylem geçersiz; onaylanamaz")
+            raise ApprovalError(constant.TASK_ACTION_INVALID)
         if not self.store.transition_task(task_id, "pending", "approved", self.clock()):
-            raise ApprovalError("görev başka bir istekle zaten işlendi")
+            raise ApprovalError(constant.TASK_ALREADY_HANDLED)
         return self.store.get_task(task_id)
 
     def reject(self, task_id: str) -> dict:
         t = self.store.get_task(task_id)
         if not t:
-            raise ApprovalError(f"görev bulunamadı: {task_id}")
+            raise ApprovalError(constant.TASK_NOT_FOUND.format(task_id))
         if not self.store.transition_task(task_id, "pending", "rejected", self.clock()):
-            raise ApprovalError(f"görev bekleyen durumda değil (durum: {t['status']})")
+            raise ApprovalError(constant.TASK_NOT_PENDING.format(t['status']))
         return self.store.get_task(task_id)
 
     def approved(self) -> List[dict]:

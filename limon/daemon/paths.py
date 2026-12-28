@@ -1,9 +1,11 @@
-"""Durum / çalışma zamanı dizinleri. systemd'nin STATE_DIRECTORY / RUNTIME_DIRECTORY
-değişkenleri ve LIMON_STATE_DIR / LIMON_RUNTIME_DIR (test, özel kurulum) öncelikli."""
+"""State / runtime directories. systemd's STATE_DIRECTORY / RUNTIME_DIRECTORY variables and
+LIMON_STATE_DIR / LIMON_RUNTIME_DIR (tests, custom setups) take precedence."""
 
 import os
 import stat
 from dataclasses import dataclass
+
+from .. import constant
 
 SOCKET_NAME = "limon.sock"
 
@@ -36,13 +38,13 @@ class Paths:
 
 
 def _first_dir(value: str) -> str:
-    # systemd birden çok dizini ':' ile ayırabilir
+    # systemd may separate several directories with ':'
     return value.split(":")[0]
 
 
 def resolve_paths(scope: str = "user") -> Paths:
     if scope not in ("user", "system"):
-        raise PathError(f"Geçersiz kapsam: {scope!r} (user | system)")
+        raise PathError(constant.INVALID_SCOPE.format(scope))
     home = os.path.expanduser("~")
     if scope == "system":
         state = "/var/lib/limon"
@@ -59,15 +61,15 @@ def resolve_paths(scope: str = "user") -> Paths:
 
 
 def ensure_private_dir(path: str, mode: int = 0o700, group_access: bool = False) -> None:
-    """Dizini oluşturur ve yalnızca sahibine (isteğe bağlı gruba) açar.
-    Başka bir kullanıcıya ait ya da simge bağlantılı dizini kabul etmez."""
+    """Create the directory and open it only to its owner (optionally the group).
+    A directory owned by another user, or a symlinked one, is rejected."""
     if os.path.islink(path):
-        raise PathError(f"Güvenlik: {path} bir simge bağlantısı, kullanılmıyor.")
+        raise PathError(constant.DIR_IS_SYMLINK.format(path))
     os.makedirs(path, mode=mode, exist_ok=True)
     st = os.stat(path)
     if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
-        raise PathError(f"Güvenlik: {path} başka bir kullanıcıya ait.")
+        raise PathError(constant.DIR_WRONG_OWNER.format(path))
     if not stat.S_ISDIR(st.st_mode):
-        raise PathError(f"{path} bir dizin değil.")
+        raise PathError(constant.NOT_A_DIRECTORY.format(path))
     if hasattr(os, "chmod"):
         os.chmod(path, mode)

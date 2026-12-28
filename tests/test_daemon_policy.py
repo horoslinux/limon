@@ -3,6 +3,7 @@ import os
 import unittest
 
 from daemon_fakes import DaemonCase, wr
+from limon import constant
 from limon.daemon.actions import Action, parse_action
 from limon.daemon.approvals import ApprovalError, Approvals
 from limon.daemon.policy import APPROVAL, AUTO, DENY, Policy
@@ -29,7 +30,7 @@ class PolicyTests(DaemonCase):
         self.assertEqual(d.verdict, APPROVAL)
 
     def test_auto_requires_explicit_unit_allowlist(self):
-        self.assertEqual(self.pol(mode="auto").evaluate(restart(), self.event).verdict, APPROVAL)   # auto_units boş
+        self.assertEqual(self.pol(mode="auto").evaluate(restart(), self.event).verdict, APPROVAL)   # auto_units is empty
         d = self.pol(mode="auto", auto_units=["app.service"]).evaluate(restart(), self.event)
         self.assertEqual(d.verdict, AUTO)
 
@@ -55,10 +56,10 @@ class PolicyTests(DaemonCase):
         self.assertEqual(self.pol().evaluate(restart("limon-daemon.service"), ev).verdict, DENY)
 
     def test_target_must_relate_to_event(self):
-        # log içindeki enjeksiyonun "sshd'yi yeniden başlat" dedirtmesi senaryosu
+        # an injection in a log makes the model say "restart sshd"
         d = self.pol(mode="auto", auto_units=["*"]).evaluate(restart("sshd.service"), self.event)
         self.assertEqual(d.verdict, DENY)
-        self.assertIn("ilgili", d.describe())
+        self.assertEqual(d.describe(), constant.POLICY_UNRELATED_UNIT.format("sshd.service", ["app.service"]))
 
     def test_mode_off_denies_everything_but_report(self):
         p = self.pol(mode="off")
@@ -74,12 +75,13 @@ class PolicyTests(DaemonCase):
             self.store.record_action("app.service", "restart_service", True, self.clock())
         d = self.pol().evaluate(restart(), self.event)
         self.assertEqual(d.verdict, DENY)
-        self.assertIn("saatlik", d.describe())
+        self.assertEqual(d.describe(), constant.POLICY_HOURLY_LIMIT.format("app.service", 3))
         self.clock.advance(3700)
         self.assertEqual(self.pol().evaluate(restart(), self.event).verdict, APPROVAL)
         for i in range(20):
             self.store.record_action(f"u{i}.service", "restart_service", True, self.clock())
-        self.assertIn("günlük", self.pol().evaluate(restart(), self.event).describe())
+        self.assertEqual(self.pol().evaluate(restart(), self.event).describe(),
+                         constant.POLICY_DAILY_LIMIT.format(self.make_cfg().max_actions_per_day))
 
     # ---- edit_file ----
     def edit(self, path):
@@ -94,7 +96,7 @@ class PolicyTests(DaemonCase):
         wr(os.path.join(root, "a.conf"), "a")
         wr(os.path.join(outside, "secret.conf"), "a")
         p = self.pol(allowed_roots=[root], mode="auto", auto_units=["*"], auto_actions=["edit_file"])
-        # izinli: yine de ASLA otomatik değil
+        # allowed, but still NEVER automatic
         self.assertEqual(p.evaluate(self.edit(os.path.join(root, "a.conf")), self.event).verdict, APPROVAL)
         self.assertEqual(p.evaluate(self.edit(os.path.join(outside, "secret.conf")), self.event).verdict, DENY)
         self.assertEqual(p.evaluate(self.edit(os.path.join(root, "..", "outside", "secret.conf")), self.event).verdict, DENY)
@@ -102,7 +104,7 @@ class PolicyTests(DaemonCase):
         try:
             os.symlink(os.path.join(outside, "secret.conf"), os.path.join(root, "link.conf"))
         except (OSError, NotImplementedError, AttributeError):
-            pass  # simge bağlantısı oluşturulamayan platform (ör. yetkisiz Windows)
+            pass  # platform that cannot create symlinks (e.g. unprivileged Windows)
         else:
             self.assertEqual(p.evaluate(self.edit(os.path.join(root, "link.conf")), self.event).verdict, DENY)
         ssh = os.path.join(root, ".ssh"); os.makedirs(ssh)
@@ -145,7 +147,7 @@ class ApprovalTests(DaemonCase):
         t = self.ap.create(self.eid, restart(), 3, "")
         self.store._db.execute("UPDATE tasks SET action=? WHERE id=?", (json.dumps({"type": "restart_service", "unit": "sshd.service"}), t))
         with self.assertRaises(ApprovalError) as cm: self.ap.approve(t)
-        self.assertIn("parmak izi", str(cm.exception))
+        self.assertEqual(str(cm.exception), constant.TASK_TAMPERED)
         self.assertEqual(self.store.get_task(t)["status"], "pending")
 
 

@@ -1,16 +1,16 @@
 from typing import List
+from .. import constant
 from .base import BaseProvider, ChatResult, ToolCall
 
 try:
     from google import genai
     from google.genai import types
-except ImportError:  # opsiyonel bağımlılık
+except ImportError:  # Optional dependency.
     genai = types = None
 
 
 def _clean_schema(schema: dict) -> dict:
-    """Gemini, JSON Schema'nın bir alt kümesini kabul eder; bilinmeyen
-    anahtarları (ör. 'additionalProperties') temizler."""
+    "Remove JSON Schema keys unsupported by Gemini."
     if not isinstance(schema, dict):
         return schema
     allowed = {"type", "description", "properties", "required", "items", "enum"}
@@ -23,18 +23,14 @@ def _clean_schema(schema: dict) -> dict:
 
 
 class GeminiProvider(BaseProvider):
-    """google-genai (yeni, güncel SDK) kullanır - google-generativeai artık
-    kullanımdan kaldırıldı ve 'thinking' modellerinde thought_signature
-    hatası veriyordu."""
+    "Use the google-genai SDK."
 
     name = "gemini"
 
     def __init__(self, api_key: str, model: str, **kwargs):
         super().__init__(api_key, model, **kwargs)
         if genai is None:
-            raise RuntimeError(
-                "google-genai package is not installed. Install it with: pip install google-genai"
-            )
+            raise RuntimeError(constant.GEMINI_NOT_INSTALLED)
         self.genai = genai
         self.client = genai.Client(api_key=api_key)
 
@@ -50,10 +46,7 @@ class GeminiProvider(BaseProvider):
         return [types.Tool(function_declarations=function_declarations)]
 
     def _to_gemini_contents(self, history: List[dict]):
-        """limon'un iç mesaj formatını google-genai 'contents' formatına çevirir.
-        Önceki turlarda saklanan ham types.Content nesneleri (asistan cevapları)
-        AYNEN geri gönderilir; bu, thought_signature gibi opak alanların
-        kaybolmadan korunmasını sağlar."""
+        "Convert messages to Gemini contents while preserving opaque response fields."
         contents = []
         for m in history:
             content = m["content"]
@@ -63,7 +56,7 @@ class GeminiProvider(BaseProvider):
                 role = "model" if m["role"] == "assistant" else "user"
                 contents.append(types.Content(role=role, parts=[types.Part(text=content)]))
             else:
-                # list of types.Part (ör. function_response parçaları)
+                # A list of types.Part objects, such as function responses.
                 role = "model" if m["role"] == "assistant" else "user"
                 contents.append(types.Content(role=role, parts=list(content)))
         return contents
@@ -81,8 +74,8 @@ class GeminiProvider(BaseProvider):
 
         if not response.candidates or response.candidates[0].content is None \
                 or not response.candidates[0].content.parts:
-            reason = response.candidates[0].finish_reason if response.candidates else "empty response"
-            raise RuntimeError(f"Gemini returned no content (reason: {reason}).")
+            reason = response.candidates[0].finish_reason if response.candidates else constant.GEMINI_EMPTY_REASON
+            raise RuntimeError(constant.GEMINI_EMPTY_RESPONSE.format(reason))
         candidate = response.candidates[0]
         text_parts = []
         tool_calls = []
@@ -97,7 +90,7 @@ class GeminiProvider(BaseProvider):
         return ChatResult(
             text="\n".join(text_parts).strip(),
             tool_calls=tool_calls,
-            # Ham Content nesnesini olduğu gibi saklıyoruz (thought_signature dahil).
+            # Preserve the raw Content object, including thought_signature.
             raw_assistant_message=candidate.content,
         )
 

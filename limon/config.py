@@ -1,14 +1,9 @@
-"""
-limon.config
-------------
-~/.config/limon/config.json içinde kullanıcı ayarlarını (sağlayıcı, model,
-API anahtarları, tehlike eşiği) saklar.
-"""
+"Store user settings in ~/.config/limon/config.json."
 
 import json
 import os
 
-CONFIG_DIR = os.environ.get("LIMON_CONFIG_DIR") or os.path.expanduser("~/.config/limon")  # daemon (sistem kapsamı) için geçersiz kılınabilir
+CONFIG_DIR = os.environ.get("LIMON_CONFIG_DIR") or os.path.expanduser("~/.config/limon")  # Can be overridden for system-wide daemon installations.
 CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
 
 DEFAULT_MODELS = {
@@ -19,16 +14,11 @@ DEFAULT_MODELS = {
 }
 
 def suggest_model(provider: str, current_model: str = "", provider_changed: bool = False) -> str:
-    """Seçilen sağlayıcı için önerilecek modeli döndürür.
-
-    Sağlayıcı değiştiyse önceki sağlayıcının modeli anlamsızdır, o yüzden yeni
-    sağlayıcının varsayılanı önerilir. Sağlayıcı aynıysa mevcut model korunur.
-    """
+    "Return the current model or the new provider's default when the provider changes."
     default = DEFAULT_MODELS.get(provider, "")
     if provider_changed or not current_model:
         return default
-    # Başka bir sağlayıcının varsayılan modeli kalmışsa (eski sürümdeki hata
-    # yüzünden bozulmuş config) onu önerme.
+    # Do not suggest another provider's default model from an older config.
     other_defaults = {m for p, m in DEFAULT_MODELS.items() if p != provider}
     if current_model in other_defaults:
         return default
@@ -58,7 +48,7 @@ def load_config() -> dict:
             return dict(DEFAULTS)
         data = json.loads(raw)
     except (json.JSONDecodeError, OSError):
-        # Bozuk/boş config dosyası - üzerine yazmadan önce yedekle ve varsayılana dön.
+        # Back up a corrupt or empty config before returning to defaults.
         try:
             corrupt_backup = CONFIG_PATH + ".corrupt"
             os.replace(CONFIG_PATH, corrupt_backup)
@@ -76,12 +66,12 @@ def save_config(cfg: dict) -> None:
     tmp_path = CONFIG_PATH + ".tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
-    os.replace(tmp_path, CONFIG_PATH)  # atomik: ya tamamen eski, ya tamamen yeni içerik
+    os.replace(tmp_path, CONFIG_PATH)  # Atomic replacement.
     os.chmod(CONFIG_PATH, 0o600)
 
 
 def get_api_key(cfg: dict, provider: str) -> str:
-    """Önce config dosyasına, sonra ortam değişkenine bakar."""
+    "Read the key from configuration, then from the environment."
     env_map = {
         "openai": "OPENAI_API_KEY",
         "gemini": "GEMINI_API_KEY",

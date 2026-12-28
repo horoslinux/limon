@@ -1,11 +1,14 @@
-"""Platform adaptör arayüzleri. systemd/journald dışındaki platformlar (OpenRC, launchd,
-Windows servisleri...) bu arayüzleri uygulayarak eklenebilir."""
+"""Platform adapter interfaces. Platforms other than systemd/journald (OpenRC, launchd,
+Windows services...) can be added by implementing these."""
 
+import re
 from typing import Dict, List, Optional
+
+UNIT_NAME_PATTERN = re.compile(r"^[A-Za-z0-9:_.@\-]+\.[a-z]+$")
 
 
 class UnsupportedPlatformError(RuntimeError):
-    """Platform / servis yöneticisi desteklenmiyor."""
+    """The platform / service manager is not supported."""
 
 
 class ServiceManager:
@@ -15,7 +18,7 @@ class ServiceManager:
         raise NotImplementedError
 
     def show(self, unit: str) -> Dict[str, str]:
-        """ActiveState, SubState, Result, NRestarts... gibi özellikler."""
+        """Properties such as ActiveState, SubState, Result, NRestarts..."""
         raise NotImplementedError
 
     def is_healthy(self, unit: str) -> bool:
@@ -37,7 +40,7 @@ class LogSource:
         raise NotImplementedError
 
     def error_counts(self, since_seconds: int) -> Dict[str, dict]:
-        """{birim: {"count": n, "sample": "son hata mesajı"}} (öncelik <= err)."""
+        """{unit: {"count": n, "sample": "last error message"}} (priority <= err)."""
         raise NotImplementedError
 
 

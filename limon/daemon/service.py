@@ -1,13 +1,14 @@
-"""Sürekli çalışan arka plan servisi: tara -> kaydet/tekilleştir -> teşhis -> politika ->
-onay/yürütme -> doğrulama -> raporla. Tüm kalıcı durum store'dadır; yeniden başlatma güvenlidir."""
+"""The long-running background service: scan -> record/deduplicate -> diagnose -> policy ->
+approve/execute -> verify -> report. All persistent state is in the store, so restarts are safe."""
 
 import json
 import os
 import signal
 import threading
 import time
-from typing import Callable, Dict, List, Optional
+from typing import Callable, List, Optional
 
+from .. import constant
 from .. import __version__
 from ..errors import ProviderError, humanize_provider_error
 from .actions import ActionError, parse_action
@@ -18,16 +19,17 @@ from .events import AUTO_RESOLVED_KINDS, KIND_MANUAL, Event, EventCollector, mak
 from .executor import Executor
 from .ipc import IPCServer
 from .paths import Paths, ensure_private_dir
-from .policy import APPROVAL, AUTO, DENY, Policy
+from .policy import AUTO, DENY, Policy
 from .redact import safe
 from .store import AuditLog, Store
+from .views import approval_view, event_view
 
 MAX_DIAGNOSES_PER_TICK = 5
 
 
 class Notifier:
-    """Bildirim arayüzü. İlk sürümde yalnızca audit günlüğü; masaüstü bildirimi
-    (notify-send, D-Bus) bu sınıftan türetilerek sonradan eklenebilir."""
+    """Notification interface. The first release only writes the audit log; desktop notifications
+    (notify-send, D-Bus) can be added later by subclassing."""
 
     def notify(self, title: str, body: str, level: str = "info") -> None:
         pass
@@ -71,7 +73,7 @@ class LimonDaemon:
             from .websearch import WebSearcher
             self.searcher = WebSearcher(search_backend, cfg, self.store, self.audit, clock)
 
-    # ---- yaşam döngüsü -------------------------------------------------------------
+    # ---- lifecycle -----------------------------------------------------------------
     def start(self) -> None:
         rec = self.store.recover_after_restart()
         self.audit.write("daemon_start", version=__version__, mode=self.cfg.mode, scope=self.cfg.scope, recovered=rec)
@@ -99,14 +101,14 @@ class LimonDaemon:
             while not self._stop.is_set():
                 try:
                     self.tick()
-                except Exception as e:  # tek bir turdaki hata daemon'ı düşürmez
+                except Exception as e:  # an error in a single tick does not bring the daemon down
                     self.audit.write("tick_error", error=repr(e))
                 self._wake.wait(self.cfg.poll_interval)
                 self._wake.clear()
         finally:
             self.shutdown()
 
-    # ---- bir tarama turu -----------------------------------------------------------
+    # ---- one scan ------------------------------------------------------------------
     def tick(self) -> None:
         now = self.clock()
         with self._work_lock:
@@ -123,7 +125,7 @@ class LimonDaemon:
             events = self.collector.collect()
         except Exception as e:
             self.audit.write("collect_error", error=str(e))
-            return  # kaynak okunamadıysa 'resolved' kararı VERME (yanlış çözüm işareti olmasın)
+            return  # if a source could not be read, do NOT mark anything 'resolved' (it could be wrong)
         active = set()
         for ev in events:
             active.add(ev.fingerprint)
@@ -138,11 +140,11 @@ class LimonDaemon:
         due = self.store.due_for_diagnosis(now)[:MAX_DIAGNOSES_PER_TICK]
         for row in due:
             if self.cfg.mode == "off":
-                self.store.update_event(row["id"], status="reported", note="mod 'off': teşhis yapılmadı", last_processed=now)
+                self.store.update_event(row["id"], status="reported", note=constant.EVENT_MODE_OFF_NOTE, last_processed=now)
                 continue
             self.process_event(row["id"])
 
-    # ---- teşhis ---------------------------------------------------------------------
+    # ---- diagnosis ------------------------------------------------------------------
     def _diagnoser(self) -> Diagnoser:
         if self._provider is None:
             self._provider = self.provider_factory()
@@ -165,7 +167,7 @@ class LimonDaemon:
             self.store.update_event(event_id, last_processed=now)
             event = self.store.get_event(event_id)
             context = None
-            if event["kind"] == KIND_MANUAL:  # elle teşhiste bağlam olay oluşturulurken hazırlanmıştır
+            if event["kind"] == KIND_MANUAL:  # for manual diagnosis the context was prepared when the event was created
                 try:
                     context = json.loads(event.get("detail") or "{}").get("context")
                 except ValueError:
@@ -175,11 +177,11 @@ class LimonDaemon:
             try:
                 diag = self._diagnoser().diagnose(context)
             except DiagnosisError as e:
-                self._diagnosis_failed(event, f"AI yanıtı geçersiz: {e}", None)
+                self._diagnosis_failed(event, constant.AI_RESPONSE_INVALID.format(e), None)
                 return None
-            except Exception as e:  # sağlayıcı/ağ/anahtar hataları: olay kaybolmaz, sınırlı tekrar
+            except Exception as e:  # provider/network/key errors: the event is not lost, retries are limited
                 pe = e if isinstance(e, ProviderError) else humanize_provider_error(e)
-                self._provider = None  # bir sonraki denemede istemciyi yeniden kur
+                self._provider = None  # rebuild the client on the next attempt
                 self._diagnosis_failed(event, str(pe), pe.retry_after)
                 return None
             self._apply_plan(event_id, diag)
@@ -191,14 +193,14 @@ class LimonDaemon:
         if attempts >= self.cfg.max_diagnosis_attempts:
             self.store.update_event(event["id"], status="diagnosis_failed", diag_attempts=attempts, note=message[:300])
             self.audit.write("diagnosis_gave_up", id=event["id"], attempts=attempts, error=message)
-            self.notifier.notify("limon: teşhis yapılamadı", f"{event['summary']} — {message}", "warning")
+            self.notifier.notify(constant.NOTIFY_DIAGNOSIS_FAILED, f"{event['summary']} — {message}", "warning")
             return
         backoff = max(retry_after or 0, min(3600, 30 * 2 ** (attempts - 1)))
         self.store.update_event(event["id"], status="pending_diagnosis", diag_attempts=attempts,
                                 next_retry=now + backoff, note=message[:300])
         self.audit.write("diagnosis_retry", id=event["id"], attempts=attempts, retry_in=int(backoff), error=message)
 
-    # ---- plan -> politika -> onay / yürütme ---------------------------------------------
+    # ---- plan -> policy -> approval / execution ----------------------------------------
     def _apply_plan(self, event_id: int, diag: Diagnosis) -> None:
         self.store.update_event(event_id, diagnosis=diag.to_json(), severity=diag.severity, diag_attempts=0)
         self.audit.write("diagnosis", id=event_id, summary=diag.summary, actions=[a.describe() for a in diag.actions],
@@ -216,7 +218,7 @@ class LimonDaemon:
                 auto_tasks.append(self.store.add_task(event_id, action.to_dict(), action.digest(), d.risk, d.describe(), "approved", self.cfg.approval_ttl, self.clock()))
             else:
                 tid = self.approvals.create(event_id, action, d.risk, d.describe())
-                self.notifier.notify("limon: onay bekliyor", f"{tid}: {action.describe()} (risk {d.risk}/10). Onay: limon approve {tid}", "warning")
+                self.notifier.notify(constant.NOTIFY_APPROVAL_PENDING, constant.NOTIFY_APPROVAL_BODY.format(tid, action.describe(), d.risk, tid), "warning")
         for tid in auto_tasks:
             self._execute_task(tid)
         self._finalize_event(event_id)
@@ -234,12 +236,12 @@ class LimonDaemon:
             try:
                 action = parse_action(json.loads(task["action"]))
                 if action.digest() != task["digest"]:
-                    raise ActionError("parmak izi uyuşmuyor")
+                    raise ActionError(constant.FINGERPRINT_MISMATCH)
             except (ActionError, ValueError) as e:
-                self.store.update_task(task_id, status="blocked", result=f"eylem doğrulanamadı: {e}")
+                self.store.update_task(task_id, status="blocked", result=constant.ACTION_UNVERIFIABLE.format(e))
                 return
-            # Politika yürütme anında yeniden değerlendirilir; yalnızca kesin ret (DENY) engeller,
-            # APPROVAL kararı zaten kullanıcı onayıyla karşılanmıştır.
+            # The policy is evaluated again at execution time; only DENY blocks,
+            # since an APPROVAL verdict has already been satisfied by the user.
             d = self.policy.evaluate(action, event, self._targets(event))
             if d.verdict == DENY:
                 self.store.update_task(task_id, status="blocked", result="; ".join(d.reasons))
@@ -257,7 +259,7 @@ class LimonDaemon:
             self._finalize_event(event["id"])
 
     def _finalize_event(self, event_id: int) -> None:
-        """Olayın tüm görevleri bittiyse sonucu doğrular; başarısızsa dosya değişikliklerini geri alır."""
+        """Verify the outcome once all tasks of an event are done; roll back file changes on failure."""
         tasks = self.store.list_tasks(event_id=event_id)
         if any(t["status"] == "pending" for t in tasks):
             self.store.update_event(event_id, status="awaiting_approval")
@@ -280,7 +282,7 @@ class LimonDaemon:
         if healthy:
             self.store.update_event(event_id, status="fixed")
             self.audit.write("event_fixed", id=event_id)
-            self.notifier.notify("limon: düzeltildi", event["summary"], "info")
+            self.notifier.notify(constant.NOTIFY_FIXED, event["summary"], "info")
             return
         rolled = []
         for t in sorted(executed, key=lambda x: x["created"], reverse=True):
@@ -288,21 +290,21 @@ class LimonDaemon:
                 r = self.executor.rollback(json.loads(t["rollback"]))
                 rolled.append(r.message)
                 if r.ok:
-                    self.store.update_task(t["id"], status="rolled_back", result=t["result"] + " | geri alındı")
+                    self.store.update_task(t["id"], status="rolled_back", result=t["result"] + constant.ROLLED_BACK_SUFFIX)
         gave_up = event["fix_attempts"] >= self.cfg.max_fix_attempts_per_event
         self.store.update_event(event_id, status="gave_up" if gave_up else "fix_failed",
-                                note=("; ".join(rolled) or "düzeltme sonrası servis hâlâ sağlıksız")[:300])
+                                note=("; ".join(rolled) or constant.STILL_UNHEALTHY)[:300])
         self.audit.write("event_fix_failed", id=event_id, rolled_back=rolled, gave_up=gave_up)
         self.notifier.notify(
-            "limon: düzeltme başarısız",
-            f"{event['summary']}. " + ("Daha fazla otomatik deneme yapılmayacak; lütfen elle inceleyin." if gave_up else "Tekrar denenebilir."),
+            constant.NOTIFY_FIX_FAILED,
+            f"{event['summary']}. " + (constant.NO_MORE_RETRIES if gave_up else constant.CAN_RETRY),
             "critical",
         )
 
-    # ---- elle teşhis ---------------------------------------------------------------------
+    # ---- manual diagnosis ----------------------------------------------------------------
     def manual_diagnose(self, window: int) -> dict:
-        """`limon diagnose --last 30m`: son pencerede hata veren birimleri ve sistem durumunu toplayıp
-        normal teşhis hattına sokar (planlanan eylemler politika/onay kurallarına tabidir)."""
+        """`limon diagnose --last 30m`: gather the units with errors in the window and the system state and
+        feed them into the normal diagnosis path (planned actions follow the policy/approval rules)."""
         failed, errors = [], {}
         try:
             failed = self.platform.services.list_failed()
@@ -313,21 +315,21 @@ class LimonDaemon:
         except Exception:
             pass
         targets = sorted(set(failed) | set(errors))[:8]
-        parts = [f"Elle teşhis isteği: son {window // 60} dakika.", f"Başarısız servisler: {failed or 'yok'}"]
+        parts = [constant.MANUAL_REQUEST.format(window // 60), constant.MANUAL_FAILED_SERVICES.format(failed or constant.NONE_LABEL)]
         for u in targets:
             try:
                 props = self.platform.services.show(u)
                 logs = self.platform.logs.tail(u, min(self.cfg.journal_lines, 30), window)
-                parts.append(f"--- {u} (Active={props.get('ActiveState')}, Sub={props.get('SubState')}, Result={props.get('Result')}) ---\n<veri>\n"
-                             + _fmt_logs(logs, 1500).replace("</veri>", "") + "\n</veri>")
+                parts.append(constant.MANUAL_UNIT_BLOCK.format(u, props.get('ActiveState'), props.get('SubState'), props.get('Result'))
+                             + _fmt_logs(logs, 1500).replace(constant.DATA_END, "") + "\n" + constant.DATA_END)
             except Exception as e:
-                parts.append(f"--- {u}: bağlam alınamadı ({str(e)[:100]})")
+                parts.append(constant.MANUAL_CONTEXT_UNAVAILABLE.format(u, str(e)[:100]))
         try:
             parts.append("Disk: " + ", ".join(f"{d['mount']} %{d['percent']}" for d in self.platform.probe.disk_usage(self.cfg.disk_mounts)))
         except Exception:
             pass
         context = safe("\n".join(parts), self.cfg.context_max_chars, keep_tail=False)
-        ev = Event(KIND_MANUAL, "", "info", f"Elle teşhis (son {window // 60} dk)",
+        ev = Event(KIND_MANUAL, "", "info", constant.MANUAL_SUMMARY.format(window // 60),
                    make_fingerprint(KIND_MANUAL, "", str(self.clock())), {"targets": targets, "context": context})
         eid, _ = self.store.record_event(ev, 0, self.clock())
         diag = self.process_event(eid)
@@ -354,24 +356,9 @@ class LimonDaemon:
                 "pending_approvals": len(self.approvals.pending()),
             }
         if op == "events":
-            out = []
-            for e in self.store.list_events(p.get("limit", 20)):
-                diag = {}
-                if e["diagnosis"]:
-                    try:
-                        diag = json.loads(e["diagnosis"])
-                    except ValueError:
-                        pass
-                out.append({k: e[k] for k in ("id", "kind", "unit", "severity", "summary", "status", "count", "first_seen", "last_seen", "note")}
-                           | {"diagnosis": diag.get("summary", ""), "root_cause": diag.get("root_cause", "")})
-            return {"events": out}
+            return {"events": [event_view(e) for e in self.store.list_events(p.get("limit", 20))]}
         if op == "approvals":
-            res = []
-            for t in self.approvals.pending():
-                ev = self.store.get_event(t["event_id"]) or {}
-                res.append({"id": t["id"], "action": json.loads(t["action"]), "risk": t["risk"], "reasons": t["reasons"],
-                            "event": ev.get("summary", ""), "expires": t["expires"], "created": t["created"]})
-            return {"approvals": res}
+            return {"approvals": [approval_view(self.store, t) for t in self.approvals.pending()]}
         if op in ("approve", "reject"):
             try:
                 t = self.approvals.approve(p["id"]) if op == "approve" else self.approvals.reject(p["id"])
@@ -379,8 +366,8 @@ class LimonDaemon:
                 raise RuntimeError(str(e))
             self.audit.write("user_" + op, task=p["id"])
             if op == "approve":
-                self._wake.set()  # ana döngü hemen yürütsün
+                self._wake.set()  # let the main loop execute it right away
             return {"id": t["id"], "status": t["status"]}
         if op == "diagnose":
             return self.manual_diagnose(p.get("window", 1800))
-        raise RuntimeError("desteklenmeyen işlem")
+        raise RuntimeError(constant.UNSUPPORTED_OPERATION)

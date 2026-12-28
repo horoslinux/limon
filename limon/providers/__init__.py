@@ -1,3 +1,4 @@
+from .. import constant
 from .base import BaseProvider, ChatResult, ToolCall
 from .claude_provider import ClaudeProvider
 from .gemini_provider import GeminiProvider
@@ -17,4 +18,4 @@ def create_provider(provider_name: str, api_key: str, model: str, ollama_host: s
     elif provider_name == "ollama":
         return OllamaProvider(api_key=api_key, model=model, host=ollama_host)
     else:
-        raise ValueError(f"Unknown provider: {provider_name}")
+        raise ValueError(constant.UNKNOWN_PROVIDER.format(provider_name))

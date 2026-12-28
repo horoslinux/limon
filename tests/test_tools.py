@@ -30,16 +30,16 @@ def test_every_definition_has_implementation():
 
 def test_read_file_range(work):
     out = call("read_file", path="x.py", start_line=2, end_line=3)
-    assert "satır 2-3 / 4" in out and "2\tb = 2" in out and "a = 1" not in out
-    assert call("read_file", path="x.py", start_line=9).startswith("HATA")
+    assert "lines 2-3 / 4" in out and "2\tb = 2" in out and "a = 1" not in out
+    assert call("read_file", path="x.py", start_line=9).startswith("ERROR")
 
 
 def test_edit_file_unique_and_replace_all(work):
-    assert "2 kez" in call("edit_file", path="x.py", old_string="b = 2", new_string="b = 5")
+    assert "2 times" in call("edit_file", path="x.py", old_string="b = 2", new_string="b = 5")
     assert call("edit_file", path="x.py", old_string="a = 1", new_string="a = 10").startswith("OK")
-    assert "2 değişiklik" in call("edit_file", path="x.py", old_string="b = 2", new_string="b = 5", replace_all=True)
+    assert "2 changes" in call("edit_file", path="x.py", old_string="b = 2", new_string="b = 5", replace_all=True)
     assert (work / "x.py").read_text() == "a = 10\nb = 5\nb = 5\nc = 3\n"
-    assert call("edit_file", path="x.py", old_string="zzz", new_string="q").startswith("HATA")
+    assert call("edit_file", path="x.py", old_string="zzz", new_string="q").startswith("ERROR")
 
 
 def test_backups_in_same_second_do_not_overwrite(work):
@@ -51,7 +51,7 @@ def test_backups_in_same_second_do_not_overwrite(work):
 def test_grep_skips_secrets_and_bad_regex(work):
     out = call("grep", pattern="todo", ignore_case=True)
     assert "y.txt" in out and ".env" not in out
-    assert call("grep", pattern="(").startswith("HATA")
+    assert call("grep", pattern="(").startswith("ERROR")
 
 
 def test_glob(work):
@@ -86,7 +86,7 @@ def test_web_fetch_html_and_redirect(monkeypatch):
                 self.send_header("Location", "/p")
                 self.end_headers()
                 return
-            body = b"<html><head><style>a{}</style></head><body><h1>Baslik</h1><p>Merhaba <b>dunya</b></p><script>evil()</script></body></html>"
+            body = b"<html><head><style>a{}</style></head><body><h1>Title</h1><p>Hello <b>world</b></p><script>evil()</script></body></html>"
             self.send_response(200)
             self.send_header("Content-Type", "text/html")
             self.send_header("Content-Length", str(len(body)))
@@ -98,8 +98,8 @@ def test_web_fetch_html_and_redirect(monkeypatch):
     monkeypatch.setenv("NO_PROXY", "127.0.0.1")
     out = call("web_fetch", url=f"http://127.0.0.1:{srv.server_port}/r")
     srv.shutdown()
-    assert "Baslik" in out and "Merhaba dunya" in out and "evil" not in out
-    assert call("web_fetch", url="file:///etc/passwd").startswith("HATA")
+    assert "Title" in out and "Hello world" in out and "evil" not in out
+    assert call("web_fetch", url="file:///etc/passwd").startswith("ERROR")
 
 
 def test_run_command_timeout_is_clamped(monkeypatch):
@@ -110,7 +110,7 @@ def test_run_command_timeout_is_clamped(monkeypatch):
 
 
 def test_project_instructions(tmp_path):
-    (tmp_path / "LIMON.md").write_text("Hep Türkçe yaz.")
+    (tmp_path / "LIMON.md").write_text("Always answer briefly.")
     deep = tmp_path / "a" / "b"
     deep.mkdir(parents=True)
-    assert "Hep Türkçe yaz." in build_system_prompt(str(deep))
+    assert "Always answer briefly." in build_system_prompt(str(deep))

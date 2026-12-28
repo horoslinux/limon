@@ -1,8 +1,8 @@
-"""Daemon <-> CLI yerel iletişimi: Unix domain socket, satır tabanlı JSON.
-Ağ üzerinden erişim YOKTUR. Güvenlik katmanları:
-  1. Runtime dizini 0700, soket 0600 (ipc_group tanımlıysa 0660 + grup),
-  2. Her bağlantıda SO_PEERCRED ile eş kimliği (uid) denetimi,
-  3. İstek boyutu/şema doğrulaması, yalnızca izinli işlemler."""
+"""Local daemon <-> CLI communication: Unix domain socket, line-based JSON.
+There is NO network access. Security layers:
+  1. Runtime directory 0700, socket 0600 (0660 + group if ipc_group is set),
+  2. Peer identity (uid) check with SO_PEERCRED on every connection,
+  3. Request size/schema validation, allowed operations only."""
 
 import json
 import os
@@ -13,12 +13,13 @@ import struct
 import threading
 from typing import Callable, Dict, Optional
 
+from .. import constant
 from .paths import Paths, ensure_private_dir
 
 MAX_REQUEST_BYTES = 64 * 1024
 ID_RE = re.compile(r"^[0-9a-f]{8}$")
 
-# işlem -> {parametre: tür}
+# operation -> {parameter: type}
 OPS: Dict[str, Dict[str, type]] = {
     "ping": {}, "status": {}, "approvals": {},
     "events": {"limit": int},
@@ -33,23 +34,23 @@ class IPCError(Exception):
 
 def validate_request(obj) -> tuple:
     if not isinstance(obj, dict):
-        raise IPCError("istek bir JSON nesnesi olmalı")
+        raise IPCError(constant.IPC_NOT_OBJECT)
     op = obj.get("op")
     if op not in OPS:
-        raise IPCError("bilinmeyen işlem")
+        raise IPCError(constant.IPC_UNKNOWN_OP)
     params = obj.get("params", {})
     if not isinstance(params, dict):
-        raise IPCError("params nesne olmalı")
+        raise IPCError(constant.IPC_PARAMS_NOT_OBJECT)
     spec = OPS[op]
     clean = {}
     for k, v in params.items():
         if k not in spec:
-            raise IPCError(f"beklenmeyen parametre: {str(k)[:30]}")
+            raise IPCError(constant.IPC_UNEXPECTED_PARAM.format(str(k)[:30]))
         if isinstance(v, bool) or not isinstance(v, spec[k]):
-            raise IPCError(f"'{k}' türü geçersiz")
+            raise IPCError(constant.IPC_BAD_TYPE.format(k))
         clean[k] = v
     if op in ("approve", "reject") and not ID_RE.match(clean.get("id", "")):
-        raise IPCError("geçersiz görev kimliği")
+        raise IPCError(constant.IPC_BAD_TASK_ID)
     if "limit" in clean:
         clean["limit"] = max(1, min(clean["limit"], 200))
     if "window" in clean:
@@ -58,7 +59,7 @@ def validate_request(obj) -> tuple:
 
 
 def peer_credentials(conn: socket.socket) -> tuple:
-    """(pid, uid, gid) — yalnızca Linux (SO_PEERCRED)."""
+    """(pid, uid, gid) - Linux only (SO_PEERCRED)."""
     data = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
     return struct.unpack("3i", data)
 
@@ -93,10 +94,10 @@ class IPCServer:
 
     def start(self) -> None:
         if not hasattr(socket, "AF_UNIX"):
-            raise IPCError("Unix domain socket bu platformda desteklenmiyor (daemon yalnızca Linux'ta çalışır)")
+            raise IPCError(constant.IPC_NO_UNIX_SOCKET)
         sock_path = self.paths.socket
         if len(sock_path.encode()) > 100:
-            raise IPCError(f"soket yolu çok uzun: {sock_path}")
+            raise IPCError(constant.IPC_PATH_TOO_LONG.format(sock_path))
         ensure_private_dir(self.paths.runtime_dir, 0o750 if self.group else 0o700)
         if self.group:
             try:
@@ -106,17 +107,17 @@ class IPCServer:
                 pass
         if os.path.lexists(sock_path):
             if not stat.S_ISSOCK(os.lstat(sock_path).st_mode):
-                raise IPCError(f"{sock_path} bir soket değil, silinmedi.")
+                raise IPCError(constant.IPC_NOT_A_SOCKET.format(sock_path))
             probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             probe.settimeout(1)
             try:
                 probe.connect(sock_path)
-                raise IPCError("başka bir limon daemon zaten çalışıyor (soket yanıt veriyor).")
+                raise IPCError(constant.IPC_ALREADY_RUNNING)
             except (ConnectionRefusedError, FileNotFoundError, socket.timeout):
-                os.unlink(sock_path)  # eski/ölü soket
+                os.unlink(sock_path)  # stale/dead socket
             finally:
                 probe.close()
-        old = os.umask(0o177)  # bind ile chmod arasında açık pencere kalmasın
+        old = os.umask(0o177)  # leave no open window between bind and chmod
         try:
             s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             s.bind(sock_path)
@@ -169,10 +170,10 @@ class IPCServer:
             conn.settimeout(5)
             try:
                 if not self._peer_check(conn):
-                    self._reply(conn, {"ok": False, "error": "yetkisiz: bu kullanıcı daemon'a erişemez"})
+                    self._reply(conn, {"ok": False, "error": constant.IPC_UNAUTHORIZED})
                     return
             except Exception:
-                self._reply(conn, {"ok": False, "error": "eş kimliği doğrulanamadı"})
+                self._reply(conn, {"ok": False, "error": constant.IPC_PEER_UNVERIFIED})
                 return
             buf = b""
             try:
@@ -182,16 +183,16 @@ class IPCServer:
                         break
                     buf += chunk
                     if len(buf) > MAX_REQUEST_BYTES:
-                        self._reply(conn, {"ok": False, "error": "istek çok büyük"})
+                        self._reply(conn, {"ok": False, "error": constant.IPC_REQUEST_TOO_LARGE})
                         return
                 line = buf.split(b"\n", 1)[0]
                 op, params = validate_request(json.loads(line.decode("utf-8")))
             except (IPCError, ValueError, UnicodeDecodeError) as e:
-                self._reply(conn, {"ok": False, "error": f"geçersiz istek: {e}"})
+                self._reply(conn, {"ok": False, "error": constant.IPC_INVALID_REQUEST.format(e)})
                 return
             except OSError:
                 return
-            conn.settimeout(150)  # diagnose gibi uzun işlemler için
+            conn.settimeout(150)  # for long operations such as diagnose
             try:
                 self._reply(conn, {"ok": True, "result": self.handler(op, params)})
             except Exception as e:
@@ -199,18 +200,18 @@ class IPCServer:
 
 
 def request(paths: Paths, op: str, params: Optional[dict] = None, timeout: float = 150) -> dict:
-    """CLI tarafı. Daemon yoksa ConnectionError fırlatır."""
+    """CLI side. Raises ConnectionError if there is no daemon."""
     if not hasattr(socket, "AF_UNIX"):
-        # Windows'ta daemon/systemd yok; çevrimdışı yedeğe düşülsün diye
-        # traceback yerine normal "daemon yok" hatası ver.
-        raise ConnectionError("Unix domain socket bu platformda desteklenmiyor (daemon yalnızca Linux'ta çalışır)")
+        # Windows has no daemon/systemd; raise the usual 'no daemon' error instead of a
+        # traceback, so callers can use the offline fallback.
+        raise ConnectionError(constant.IPC_NO_UNIX_SOCKET)
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     s.settimeout(timeout)
     try:
         s.connect(paths.socket)
     except (FileNotFoundError, ConnectionRefusedError, PermissionError) as e:
         s.close()
-        raise ConnectionError(f"daemon'a bağlanılamadı ({paths.socket}): {e}")
+        raise ConnectionError(constant.IPC_CONNECT_FAILED.format(paths.socket, e))
     try:
         s.sendall((json.dumps({"op": op, "params": params or {}}) + "\n").encode())
         buf = b""
@@ -223,5 +224,5 @@ def request(paths: Paths, op: str, params: Optional[dict] = None, timeout: float
     finally:
         s.close()
     if not resp.get("ok"):
-        raise RuntimeError(resp.get("error", "bilinmeyen hata"))
+        raise RuntimeError(resp.get("error", constant.IPC_UNKNOWN_ERROR))
     return resp["result"]

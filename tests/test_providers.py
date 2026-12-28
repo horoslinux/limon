@@ -14,14 +14,14 @@ def test_claude_history_format(monkeypatch):
         def create(self, **kw):
             calls.append(kw)
             if len(calls) == 1:
-                return NS(content=[NS(type="text", text="bakıyorum"),
+                return NS(content=[NS(type="text", text="checking"),
                                    NS(type="tool_use", id="tu1", name="list_dir", input={"path": "."})])
             return NS(content=[NS(type="text", text="bitti")])
 
     monkeypatch.setattr("limon.providers.claude_provider.anthropic", NS(Anthropic=lambda api_key: NS(messages=Msgs())))
     assert Agent(create_provider("claude", "k", "m")).run_turn("ls", ToolDecision()) == "bitti"
     hist = calls[1]["messages"]
-    assert hist[1]["content"] == [{"type": "text", "text": "bakıyorum"},
+    assert hist[1]["content"] == [{"type": "text", "text": "checking"},
                                   {"type": "tool_use", "id": "tu1", "name": "list_dir", "input": {"path": "."}}]
     assert hist[2]["content"][0]["tool_use_id"] == "tu1"
 
@@ -35,10 +35,10 @@ def test_openai_history_format(monkeypatch):
             if len(calls) == 1:
                 tc = NS(id="c1", function=NS(name="get_current_datetime", arguments="{}"))
                 return NS(choices=[NS(message=NS(content=None, tool_calls=[tc]))])
-            return NS(choices=[NS(message=NS(content="tamam", tool_calls=None))])
+            return NS(choices=[NS(message=NS(content="done", tool_calls=None))])
 
     monkeypatch.setattr("limon.providers.openai_provider.openai", NS(OpenAI=lambda api_key: NS(chat=NS(completions=Comp()))))
-    assert Agent(create_provider("openai", "k", "m")).run_turn("saat", ToolDecision()) == "tamam"
+    assert Agent(create_provider("openai", "k", "m")).run_turn("time", ToolDecision()) == "done"
     msgs = calls[1]["messages"]
     assert msgs[2]["tool_calls"][0]["id"] == "c1" and msgs[3]["tool_call_id"] == "c1"
 

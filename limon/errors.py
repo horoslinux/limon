@@ -1,17 +1,13 @@
-"""
-limon.errors
-------------
-Sağlayıcı SDK'larından (openai, anthropic, google-genai, requests) gelen ham
-hataları kullanıcıya gösterilebilir, Türkçe ve kısa mesajlara çevirir.
-Mümkünse "ne zaman tekrar denenebilir" bilgisini de (retry_after) çıkarır.
-"""
+"Convert provider SDK errors into concise English messages and extract retry delays."
 
 import re
 from typing import Optional
 
+from . import constant
+
 
 class ProviderError(Exception):
-    """Kullanıcıya gösterilecek, sadeleştirilmiş sağlayıcı hatası."""
+    "A provider error suitable for display to the user."
 
     def __init__(self, message: str, retry_after: Optional[float] = None, raw: Optional[str] = None):
         super().__init__(message)
@@ -20,7 +16,7 @@ class ProviderError(Exception):
 
 
 def _parse_retry_after(text: str) -> Optional[float]:
-    # google-genai: "retryDelay': '41s'" veya "Please retry in 41.34s"
+    # google-genai: "retryDelay': '41s'" or "Please retry in 41.34s"
     for pattern in (
         r"retryDelay['\"]?\s*[:=]\s*['\"]?(\d+(?:\.\d+)?)s",
         r"retry in\s+(\d+(?:\.\d+)?)s",
@@ -53,48 +49,44 @@ def humanize_provider_error(e: Exception) -> ProviderError:
 
         detail = ""
         if quota_value and model:
-            detail = f" (daily free limit: {quota_value} requests, model: {model})" if is_daily else f" (limit: {quota_value}, model: {model})"
+            detail = constant.QUOTA_DAILY_DETAIL.format(quota_value, model) if is_daily else constant.QUOTA_MODEL_DETAIL.format(quota_value, model)
         elif quota_value:
             detail = f" (limit: {quota_value})"
 
         if is_daily:
-            # Günlük kota bittiyse birkaç saniye beklemek işe yaramaz; boşuna bekletmeyelim.
+            # A short retry delay will not help with an exhausted daily quota.
             msg = (
-                f"This model's daily free quota is exhausted{detail}. "
-                "The quota usually resets at midnight Pacific time. "
-                "Use 'limon config' to select another model or provider, "
-                "or switch to the provider's paid plan."
+                constant.DAILY_QUOTA_EXHAUSTED.format(detail)
             )
             return ProviderError(msg, retry_after=None, raw=text)
 
-        msg = f"Request rate limit reached{detail}."
+        msg = constant.RATE_LIMIT_REACHED.format(detail)
         if retry_after:
-            msg += f" ~{int(retry_after) + 1} seconds before automatic retry."
+            msg += constant.RETRY_AFTER_SUFFIX.format(int(retry_after) + 1)
         else:
-            msg += " Wait a moment and retry."
+            msg += constant.WAIT_AND_RETRY_SUFFIX
         return ProviderError(msg, retry_after=retry_after, raw=text)
 
     if "401" in text or "unauthorized" in lower or "invalid api key" in lower or "authentication" in lower or "permission_denied" in lower:
         return ProviderError(
-            "The API key appears invalid, missing or unauthorized. "
-            "Check it with 'limon config'.",
+            constant.API_KEY_INVALID,
             raw=text,
         )
 
     if "timeout" in lower or "timed out" in lower:
-        return ProviderError("The request timed out. Check your connection and retry.", raw=text)
+        return ProviderError(constant.REQUEST_TIMED_OUT, raw=text)
 
     if "connection" in lower and ("refused" in lower or "error" in lower or "failed" in lower):
         return ProviderError(
-            "Could not connect to the provider. If using Ollama, is 'ollama serve' running?",
+            constant.PROVIDER_CONNECTION_FAILED,
             raw=text,
         )
 
     if "model not found" in lower or "does not exist" in lower or "404" in text:
         return ProviderError(
-            "Model not found. Check its name with 'limon config'.",
+            constant.MODEL_NOT_FOUND,
             raw=text,
         )
 
     short = text if len(text) < 300 else text[:300] + "…"
-    return ProviderError(f"Provider error: {short}", raw=text)
+    return ProviderError(constant.PROVIDER_ERROR.format(short), raw=text)

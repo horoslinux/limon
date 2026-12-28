@@ -1,25 +1,26 @@
-"""Yerel politika motoru: AI ne önerirse önersin son söz burada.
+"""Local policy engine: whatever the AI proposes, the final word is here.
 
-Karar: DENY (reddet) | APPROVAL (kullanıcı onayı şart) | AUTO (onaysız yürüt).
-danger.py korunur ve ek sinyal olarak kullanılır, tek sınır değildir: asıl sınırlar
-tipli eylem listesi, olayla ilgili hedef kontrolü, korumalı birimler, yol kökleri ve hız sınırlarıdır."""
+Verdict: DENY | APPROVAL (user approval required) | AUTO (run without approval).
+danger.py is kept as an extra signal and is not the only boundary: the real limits are the typed
+action list, the event-related target check, protected units, path roots and rate limits."""
 
-import fnmatch
 import os
 import time
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional
 
+from .. import constant
 from .. import danger
 from .actions import Action
 from .config import DaemonConfig
+from .matching import matches_any
 from .store import Store
 
 DENY, APPROVAL, AUTO = "deny", "approval", "auto"
 
 _BASE_RISK = {"report_only": 0, "reset_failed": 1, "restart_service": 3, "edit_file": 7}
 
-# edit_file asla dokunulmayacak desenler (izinli kök içinde bile)
+# patterns edit_file never touches (even inside an allowed root)
 _NEVER_EDIT = ("/.ssh/", "/.gnupg/", "/.aws/", "/.config/limon/", "/shadow", "/sudoers", "/etc/passwd")
 
 
@@ -33,12 +34,8 @@ class Decision:
         return "; ".join(self.reasons) if self.reasons else "—"
 
 
-def _match(name: str, patterns: List[str]) -> bool:
-    return any(fnmatch.fnmatchcase(name, p) for p in patterns)
-
-
 def normalize_path(path: str) -> str:
-    """Simge bağlantılarını ve '..' bileşenlerini çözerek kanonik yol."""
+    """Canonical path with symlinks and '..' components resolved."""
     return os.path.realpath(os.path.abspath(path))
 
 
@@ -61,47 +58,47 @@ class Policy:
         reasons: List[str] = []
 
         if action.type == "report_only":
-            return Decision(AUTO, 0, ["yalnızca rapor"])
+            return Decision(AUTO, 0, [constant.POLICY_REPORT_ONLY])
         if cfg.mode == "off":
-            return Decision(DENY, risk, ["daemon modu 'off': eylem yürütülmez"])
+            return Decision(DENY, risk, [constant.POLICY_MODE_OFF])
 
         if action.type in ("reset_failed", "restart_service"):
             unit = action.unit
             targets = allowed_targets if allowed_targets is not None else ([event["unit"]] if event.get("unit") else [])
             if unit not in targets:
-                return Decision(DENY, risk, [f"{unit} bu olayla ilgili bir birim değil (hedefler: {targets or 'yok'})"])
-            if _match(unit, ["limon-daemon*"]):
-                return Decision(DENY, risk, ["daemon kendi servisini yeniden başlatamaz"])
+                return Decision(DENY, risk, [constant.POLICY_UNRELATED_UNIT.format(unit, targets or constant.NONE_LABEL)])
+            if matches_any(unit, ["limon-daemon*"]):
+                return Decision(DENY, risk, [constant.POLICY_SELF_RESTART])
             risk = max(risk, danger.assess_command(f"systemctl restart {unit}").score)
-            protected = _match(unit, cfg.protected_units)
+            protected = matches_any(unit, cfg.protected_units)
             if protected:
                 risk = max(risk, 6)
-                reasons.append(f"{unit} korumalı/kritik bir birim")
+                reasons.append(constant.POLICY_PROTECTED_UNIT.format(unit))
         elif action.type == "edit_file":
-            protected = True  # dosya düzenleme hiçbir zaman otomatik değil
+            protected = True  # file editing is never automatic
             if not cfg.allowed_roots:
-                return Decision(DENY, risk, ["dosya düzenleme kapalı: 'allowed_roots' tanımlı değil"])
+                return Decision(DENY, risk, [constant.POLICY_EDIT_DISABLED])
             real = normalize_path(action.path)
             if not path_in_roots(real, cfg.allowed_roots):
-                return Decision(DENY, risk, [f"yol izinli köklerin dışında: {real}"])
-            # Ayırıcıları '/' yap: aynı kural Windows ve POSIX'te çalışsın.
+                return Decision(DENY, risk, [constant.PATH_OUTSIDE_ROOTS.format(real)])
+            # use '/' separators so the same rule works on Windows and POSIX
             real_slash = real.replace("\\", "/")
             if any(p in real_slash + "/" or real_slash.endswith(p) for p in _NEVER_EDIT):
-                return Decision(DENY, risk, [f"hassas dosya düzenlenemez: {real}"])
+                return Decision(DENY, risk, [constant.POLICY_SENSITIVE_FILE.format(real)])
             risk = max(risk, danger.assess_file_write(real, is_overwrite=True).score)
-            reasons.append("dosya içeriği değişecek (yedek alınacak, doğrulama başarısızsa geri alınır)")
+            reasons.append(constant.POLICY_CONTENT_CHANGE)
         else:
-            return Decision(DENY, risk, [f"bilinmeyen eylem: {action.type}"])
+            return Decision(DENY, risk, [constant.POLICY_UNKNOWN_ACTION.format(action.type)])
 
-        # döngü / hız sınırları
+        # loop / rate limits
         now = self.clock()
         if event.get("fix_attempts", 0) >= cfg.max_fix_attempts_per_event:
-            return Decision(DENY, risk, [f"olay için en fazla {cfg.max_fix_attempts_per_event} düzeltme denendi (döngü koruması)"])
+            return Decision(DENY, risk, [constant.POLICY_FIX_LIMIT.format(cfg.max_fix_attempts_per_event)])
         key = action.unit or action.path
         if cfg.max_actions_per_unit_per_hour and self.store.count_actions(now - 3600, key) >= cfg.max_actions_per_unit_per_hour:
-            return Decision(DENY, risk, [f"{key} için saatlik eylem sınırı ({cfg.max_actions_per_unit_per_hour}) doldu"])
+            return Decision(DENY, risk, [constant.POLICY_HOURLY_LIMIT.format(key, cfg.max_actions_per_unit_per_hour)])
         if self.store.count_actions(now - 86400) >= cfg.max_actions_per_day:
-            return Decision(DENY, risk, [f"günlük genel eylem sınırı ({cfg.max_actions_per_day}) doldu"])
+            return Decision(DENY, risk, [constant.POLICY_DAILY_LIMIT.format(cfg.max_actions_per_day)])
 
         auto_ok = (
             cfg.mode == "auto"
@@ -109,14 +106,14 @@ class Policy:
             and action.type in cfg.auto_actions
             and action.type in ("reset_failed", "restart_service")
             and risk <= cfg.auto_max_risk
-            and bool(cfg.auto_units) and _match(action.unit, cfg.auto_units)
+            and bool(cfg.auto_units) and matches_any(action.unit, cfg.auto_units)
         )
         if auto_ok:
-            return Decision(AUTO, risk, reasons + ["otomatik modda izinli düşük riskli eylem"])
+            return Decision(AUTO, risk, reasons + [constant.POLICY_AUTO_ALLOWED])
         if cfg.mode == "report":
-            reasons.append("rapor modu: kullanıcı onayı gerekli")
+            reasons.append(constant.POLICY_REPORT_MODE)
         elif risk > cfg.auto_max_risk or protected:
-            reasons.append("risk/korumalı birim nedeniyle kullanıcı onayı gerekli")
+            reasons.append(constant.POLICY_RISK_APPROVAL)
         else:
-            reasons.append("bu eylem/birim otomatik izin listesinde değil: kullanıcı onayı gerekli")
+            reasons.append(constant.POLICY_NOT_ALLOWLISTED)
         return Decision(APPROVAL, risk, reasons)

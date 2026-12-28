@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 from daemon_fakes import DaemonCase, rd, wr
+from limon import constant
 from limon.daemon.actions import Action
 from limon.daemon.executor import Executor
 
@@ -31,9 +32,9 @@ class ExecutorTests(DaemonCase):
         self.assertEqual(rd(r.rollback["backup"]), "port=80\nmem=64M\n")
         self.assertEqual(os.path.dirname(r.rollback["backup"]), self.paths.backups)
         if os.name != "nt":
-            self.assertEqual(stat.S_IMODE(os.stat(self.conf).st_mode), 0o640)       # izinler korunur
+            self.assertEqual(stat.S_IMODE(os.stat(self.conf).st_mode), 0o640)       # permissions are kept
             self.assertEqual(stat.S_IMODE(os.stat(r.rollback["backup"]).st_mode), 0o600)
-        self.assertEqual([f for f in os.listdir(self.root) if f.startswith(".limon-")], [])  # geçici dosya kalmaz
+        self.assertEqual([f for f in os.listdir(self.root) if f.startswith(".limon-")], [])  # no temporary file is left
 
     def test_failed_write_leaves_original_untouched(self):
         with mock.patch("limon.daemon.executor.os.replace", side_effect=OSError("disk dolu")):
@@ -47,7 +48,7 @@ class ExecutorTests(DaemonCase):
         wr(self.conf, "a\na\n")
         r = self.ex.execute(self.edit(old="a", new="b"))
         self.assertFalse(r.ok)
-        self.assertIn("2 kez", r.message)
+        self.assertEqual(r.message, constant.OLD_STRING_COUNT.format(2))
         self.assertEqual(self.read(), "a\na\n")
 
     def test_paths_outside_roots_and_symlinks_are_refused(self):
@@ -79,7 +80,7 @@ class ExecutorTests(DaemonCase):
         self.assertTrue(self.ex.execute(Action("restart_service", unit="app.service")).ok)
         self.assertTrue(self.ex.execute(Action("reset_failed", unit="app.service")).ok)
         self.assertEqual(self.services.calls, [("restart", "app.service"), ("reset_failed", "app.service")])
-        self.assertFalse(self.ex.execute(Action("run_command")).ok)  # bilinmeyen tür
+        self.assertFalse(self.ex.execute(Action("run_command")).ok)  # unknown type
 
 
 if __name__ == "__main__":

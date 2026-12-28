@@ -1,9 +1,10 @@
 from typing import List
+from .. import constant
 from .base import BaseProvider, ChatResult, ToolCall
 
 try:
     import anthropic
-except ImportError:  # opsiyonel bağımlılık
+except ImportError:  # Optional dependency.
     anthropic = None
 
 
@@ -13,9 +14,7 @@ class ClaudeProvider(BaseProvider):
     def __init__(self, api_key: str, model: str, **kwargs):
         super().__init__(api_key, model, **kwargs)
         if anthropic is None:
-            raise RuntimeError(
-                "anthropic package is not installed. Install it with: pip install anthropic"
-            )
+            raise RuntimeError(constant.ANTHROPIC_NOT_INSTALLED)
         self.client = anthropic.Anthropic(api_key=api_key)
 
     def _convert_tools(self, tools: List[dict]) -> List[dict]:
@@ -45,8 +44,7 @@ class ClaudeProvider(BaseProvider):
             elif block.type == "tool_use":
                 tool_calls.append(ToolCall(id=block.id, name=block.name, arguments=block.input))
 
-        # model_dump() SDK sürümüne göre API'nin kabul etmediği ek alanlar
-        # (ör. citations, caller) içerebilir; yalnızca gerekli alanları geri gönder.
+        # SDK versions may add fields the API does not accept. Return only required fields.
         assistant_content = []
         for b in response.content:
             if b.type == "text":

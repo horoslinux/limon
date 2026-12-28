@@ -1,21 +1,17 @@
-"""
-limon.models
-------------
-Sağlayıcının kendi API'sinden güncel model listesini çeker (SDK gerekmez, yalnızca
-`requests`). Varsayılan model adları zamanla eskidiği için `limon models` bu listeyi
-canlı gösterir.
-"""
+"Fetch current model lists from provider APIs using requests."
 
 from typing import Callable, Dict, List, Optional
 
-# Test edilebilsin diye adresler burada toplanır.
+from .. import constant
+
+# Keep endpoints together for testing.
 ENDPOINTS: Dict[str, str] = {
     "openai": "https://api.openai.com/v1/models",
     "claude": "https://api.anthropic.com/v1/models",
     "gemini": "https://generativelanguage.googleapis.com/v1beta/models",
 }
 
-# OpenAI hesabındaki sohbetle ilgisiz modelleri (görüntü, ses, embedding...) ele.
+# Exclude non-chat models such as image, audio, and embedding models.
 _OPENAI_EXCLUDE = (
     "embedding", "whisper", "tts", "dall-e", "image", "moderation", "transcribe",
     "realtime", "audio", "davinci", "babbage", "search", "computer-use",
@@ -27,7 +23,7 @@ def _get(url: str, headers: dict, params: Optional[dict] = None) -> dict:
 
     resp = requests.get(url, headers=headers, params=params, timeout=20)
     if resp.status_code >= 400:
-        # humanize_provider_error "401", "404", "429" gibi kodları metinden tanır
+        # humanize_provider_error recognizes codes such as 401, 404, and 429.
         raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:300]}")
     return resp.json()
 
@@ -54,7 +50,7 @@ def _list_claude(api_key: str, **_) -> List[str]:
         if not data.get("has_more"):
             break
         after = data.get("last_id")
-    return ids  # API zaten en yeni önce döndürür
+    return ids  # The API already returns the newest models first.
 
 
 def _list_gemini(api_key: str, **_) -> List[str]:
@@ -88,9 +84,8 @@ _LISTERS: Dict[str, Callable[..., List[str]]] = {
 
 
 def list_models(provider: str, api_key: str = "", ollama_host: str = "http://localhost:11434") -> List[str]:
-    """Sağlayıcının kullanılabilir model kimliklerini döndürür.
-    Hatalarda ham istisna fırlatır; çağıran errors.humanize_provider_error ile sadeleştirir."""
+    "Return available model IDs for a provider. The caller handles errors."
     lister = _LISTERS.get(provider)
     if lister is None:
-        raise ValueError(f"Unknown provider: {provider}")
+        raise ValueError(constant.UNKNOWN_PROVIDER.format(provider))
     return lister(api_key=api_key, host=ollama_host)

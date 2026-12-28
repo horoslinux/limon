@@ -1,4 +1,4 @@
-"""Temel sistem sağlığı: disk kullanımı."""
+"""Basic system health: disk usage."""
 
 import shutil
 from typing import List

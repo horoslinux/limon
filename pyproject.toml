@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "limon"
 dynamic = ["version"]
-description = "Senin için, çoklu AI sağlayıcılı (ChatGPT/Gemini/Claude/Ollama) komut satırı asistanı"
+description = "A multi-provider AI command-line assistant for OpenAI, Gemini, Claude, and Ollama"
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.9"
@@ -42,7 +42,7 @@ Issues = "https://github.com/horoslinux/limon/issues"
 limon = "limon.cli:entrypoint"
 
 [tool.setuptools]
-packages = ["limon", "limon.providers", "limon.daemon", "limon.daemon.adapters"]
+packages = ["limon", "limon.services", "limon.providers", "limon.daemon", "limon.daemon.adapters"]
 
 [tool.setuptools.dynamic]
 version = { attr = "limon.__version__" }

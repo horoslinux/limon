@@ -1,4 +1,5 @@
 from typing import List
+from .. import constant
 from .base import BaseProvider, ChatResult, ToolCall
 
 
@@ -10,7 +11,7 @@ class OllamaProvider(BaseProvider):
         try:
             import requests
         except ImportError:
-            raise RuntimeError("requests package is not installed. Install it with: pip install requests")
+            raise RuntimeError(constant.REQUESTS_NOT_INSTALLED)
         self.requests = requests
         self.host = host.rstrip("/")
 
@@ -42,10 +43,7 @@ class OllamaProvider(BaseProvider):
             )
             resp.raise_for_status()
         except Exception as e:
-            raise RuntimeError(
-                f"Could not connect to Ollama ({self.host}). Is Ollama running? "
-                f"('ollama serve') Error: {e}"
-            )
+            raise RuntimeError(constant.OLLAMA_CONNECTION_FAILED.format(self.host, e))
         data = resp.json()
         msg = data.get("message", {})
         tool_calls = []

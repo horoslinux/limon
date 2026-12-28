@@ -1,4 +1,4 @@
-"""Daemon testleri için sahte (mock) bileşenler. Gerçek systemd/journald/sağlayıcı kullanılmaz."""
+"""Fake components for daemon tests. No real systemd, journald or provider is used."""
 
 import json
 import os
@@ -43,8 +43,8 @@ class FakeServices(ServiceManager):
     def __init__(self):
         self.failed = []
         self.props = {}
-        self.healthy = {}          # birim -> bool
-        self.restart_heals = True  # restart birimi düzeltir mi
+        self.healthy = {}          # unit -> bool
+        self.restart_heals = True  # whether restart fixes the unit
         self.calls = []
 
     def list_failed(self):
@@ -62,11 +62,11 @@ class FakeServices(ServiceManager):
             self.healthy[unit] = True
             if unit in self.failed:
                 self.failed.remove(unit)
-        return True, "tamam"
+        return True, "ok"
 
     def reset_failed(self, unit):
         self.calls.append(("reset_failed", unit))
-        return True, "tamam"
+        return True, "ok"
 
 
 class FakeLogs(LogSource):
@@ -90,7 +90,7 @@ class FakeProbe(HealthProbe):
 
 
 class FakeProvider:
-    """Sıradaki script öğesini döndürür: Exception -> fırlatır, dict -> submit_diagnosis çağrısı, str -> metin."""
+    """Returns the next script item: Exception -> raised, dict -> submit_diagnosis call, str -> text."""
 
     def __init__(self, script):
         self.script = list(script)
@@ -101,9 +101,9 @@ class FakeProvider:
         item = self.script.pop(0) if len(self.script) > 1 else self.script[0]
         if isinstance(item, Exception):
             raise item
-        if isinstance(item, tuple) and item[0] == "search":   # ("search", sorgu): web araması isteği
+        if isinstance(item, tuple) and item[0] == "search":   # ("search", query): a web search request
             return ChatResult(text="", tool_calls=[ToolCall(id="s", name="search_web", arguments={"query": item[1]})])
-        if isinstance(item, tuple) and item[0] == "tool":      # ("tool", ad, argümanlar)
+        if isinstance(item, tuple) and item[0] == "tool":      # ("tool", name, arguments)
             return ChatResult(text="", tool_calls=[ToolCall(id="t", name=item[1], arguments=item[2])])
         if isinstance(item, dict):
             return ChatResult(text="", tool_calls=[ToolCall(id="1", name="submit_diagnosis", arguments=item)])
@@ -113,12 +113,12 @@ class FakeProvider:
 
     def append_tool_results(self, history, assistant_msg, tool_calls, results):
         self.tool_outputs = (self.tool_outputs or []) + list(results)
-        history.append({"role": "assistant", "content": "(araç çağrısı)"})
+        history.append({"role": "assistant", "content": "(tool call)"})
         history.append({"role": "user", "content": "\n".join(results)})
 
 
-def diag(actions=None, summary="Servis çöktü", severity="critical"):
-    return {"summary": summary, "root_cause": "bellek yetersiz", "severity": severity, "confidence": 0.8, "actions": actions or []}
+def diag(actions=None, summary="Service crashed", severity="critical"):
+    return {"summary": summary, "root_cause": "out of memory", "severity": severity, "confidence": 0.8, "actions": actions or []}
 
 
 def log_entry(msg, prio=3):
@@ -126,7 +126,7 @@ def log_entry(msg, prio=3):
 
 
 class DaemonCase(unittest.TestCase):
-    """Her test için geçici durum dizini + sahte platform + sahte saat."""
+    """Per test: a temporary state directory, a fake platform and a fake clock."""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="limon-test-")

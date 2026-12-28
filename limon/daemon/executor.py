@@ -1,16 +1,16 @@
-"""Doğrulanmış eylemlerin güvenli yürütülmesi. Kabuk yok: servis eylemleri adaptör
-üzerinden argv ile, dosya düzenleme normalleştirilmiş yol + yedek + atomik yazma ile."""
+"""Safe execution of validated actions. No shell: service actions use argv through the adapter,
+file edits use a normalized path + backup + atomic write."""
 
 import datetime
 import hashlib
-import json
 import os
 import shutil
 import tempfile
 from dataclasses import dataclass
 from typing import Optional
 
-from .actions import Action, ActionError
+from .. import constant
+from .actions import Action
 from .config import DaemonConfig
 from .paths import Paths, ensure_private_dir
 from .policy import normalize_path, path_in_roots
@@ -32,7 +32,7 @@ class Executor:
     def execute(self, action: Action) -> ActionResult:
         try:
             if action.type == "report_only":
-                return ActionResult(True, "eylem yok")
+                return ActionResult(True, constant.NO_ACTION)
             if action.type == "restart_service":
                 ok, msg = self.services.restart(action.unit)
                 return ActionResult(ok, f"restart {action.unit}: {msg}")
@@ -41,11 +41,11 @@ class Executor:
                 return ActionResult(ok, f"reset-failed {action.unit}: {msg}")
             if action.type == "edit_file":
                 return self._edit_file(action)
-        except Exception as e:  # yürütücü hiçbir zaman daemon'ı düşürmez
-            return ActionResult(False, f"istisna: {e}")
-        return ActionResult(False, f"desteklenmeyen eylem: {action.type}")
+        except Exception as e:  # the executor never brings the daemon down
+            return ActionResult(False, constant.EXECUTOR_EXCEPTION.format(e))
+        return ActionResult(False, constant.UNSUPPORTED_ACTION.format(action.type))
 
-    # ---- dosya düzenleme ----------------------------------------------------------
+    # ---- file editing -------------------------------------------------------------
     def _backup(self, real: str) -> str:
         ensure_private_dir(self.paths.backups)
         ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
@@ -56,25 +56,25 @@ class Executor:
         return dest
 
     def _edit_file(self, a: Action) -> ActionResult:
-        # Yol yürütme anında yeniden doğrulanır (politika kararından sonra simge bağlantısı değişmiş olabilir)
+        # the path is checked again at execution time (a symlink may have changed since the policy decision)
         if not self.cfg.allowed_roots:
-            return ActionResult(False, "dosya düzenleme kapalı (allowed_roots yok)")
+            return ActionResult(False, constant.EDIT_DISABLED)
         real = normalize_path(a.path)
         if not path_in_roots(real, self.cfg.allowed_roots):
-            return ActionResult(False, f"yol izinli köklerin dışında: {real}")
+            return ActionResult(False, constant.PATH_OUTSIDE_ROOTS.format(real))
         if not os.path.isfile(real):
-            return ActionResult(False, f"dosya bulunamadı: {real}")
+            return ActionResult(False, constant.FILE_NOT_FOUND.format(real))
         if os.path.getsize(real) > MAX_FILE_BYTES:
-            return ActionResult(False, "dosya çok büyük")
+            return ActionResult(False, constant.FILE_TOO_LARGE)
         with open(real, "r", encoding="utf-8") as f:
             content = f.read()
         n = content.count(a.old_string)
         if n != 1:
-            return ActionResult(False, f"old_string dosyada {n} kez geçiyor (tam 1 olmalı)")
+            return ActionResult(False, constant.OLD_STRING_COUNT.format(n))
         updated = content.replace(a.old_string, a.new_string, 1)
         backup = self._backup(real)
         st = os.stat(real)
-        # atomik yazma: aynı dizinde geçici dosya + os.replace; izinler korunur
+        # atomic write: temporary file in the same directory + os.replace; permissions are kept
         fd, tmp = tempfile.mkstemp(prefix=".limon-", dir=os.path.dirname(real))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -90,23 +90,23 @@ class Executor:
                 os.unlink(tmp)
             except OSError:
                 pass
-            return ActionResult(False, f"yazılamadı, dosya değişmedi: {e}")
-        return ActionResult(True, f"{real} düzenlendi; yedek: {backup}", rollback={"path": real, "backup": backup})
+            return ActionResult(False, constant.WRITE_FAILED.format(e))
+        return ActionResult(True, constant.FILE_EDITED.format(real, backup), rollback={"path": real, "backup": backup})
 
     def rollback(self, info: dict) -> ActionResult:
-        """Yedekten geri yükler (atomik)."""
+        """Restore from the backup (atomically)."""
         try:
             real, backup = info["path"], info["backup"]
             if not path_in_roots(real, self.cfg.allowed_roots):
-                return ActionResult(False, "geri alma reddedildi: yol izinli köklerin dışında")
+                return ActionResult(False, constant.ROLLBACK_OUTSIDE_ROOTS)
             if os.path.dirname(os.path.abspath(backup)) != os.path.abspath(self.paths.backups):
-                return ActionResult(False, "geri alma reddedildi: yedek beklenen dizinde değil")
+                return ActionResult(False, constant.ROLLBACK_BAD_BACKUP)
             st = os.stat(real)
             fd, tmp = tempfile.mkstemp(prefix=".limon-", dir=os.path.dirname(real))
             os.close(fd)
             shutil.copyfile(backup, tmp)
             os.chmod(tmp, st.st_mode & 0o7777)
             os.replace(tmp, real)
-            return ActionResult(True, f"{real} yedekten geri yüklendi")
+            return ActionResult(True, constant.FILE_RESTORED.format(real))
         except Exception as e:
-            return ActionResult(False, f"geri alma başarısız: {e}")
+            return ActionResult(False, constant.ROLLBACK_FAILED.format(e))

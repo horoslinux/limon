@@ -1,14 +1,14 @@
-"""systemd kurulum/kaldırma. İki kapsam:
+"""systemd install/uninstall. Two scopes:
 
-  user   (varsayılan): ~/.config/systemd/user/limon-daemon.service, root GEREKMEZ, daemon
-                       kullanıcının kendi yetkisiyle çalışır. Kullanıcı oturumu servislerini yönetir;
-                       sistem servislerini yalnızca izler/okur (okuma için 'systemd-journal' grubu gerekebilir).
-  system (--system):   /etc/systemd/system/limon-daemon.service, ayrı ve kısıtlı 'limon' kullanıcısı
-                       (root DEĞİL). Kurulum için bir kez root gerekir; daemon root olarak çalışmaz.
-                       Servis yönetimi sudo ile değil, yalnızca belirli birimlere ve yalnızca
-                       restart/reset-failed eylemlerine izin veren bir polkit kuralıyla yapılır.
+  user   (default):    ~/.config/systemd/user/limon-daemon.service, NO root needed; the daemon runs
+                       with the user's own privileges. It manages user session services and only
+                       watches/reads system services (reading may need the 'systemd-journal' group).
+  system (--system):   /etc/systemd/system/limon-daemon.service, a separate restricted 'limon' user
+                       (NOT root). Root is needed once to install; the daemon does not run as root.
+                       Services are managed without sudo, through a polkit rule that allows only
+                       restart/reset-failed on specific units.
 
-Tekrar çalıştırılabilir (idempotent): içerik aynıysa dosya yeniden yazılmaz."""
+Safe to run again (idempotent): a file with unchanged content is not rewritten."""
 
 import os
 import re
@@ -17,6 +17,7 @@ import sys
 import tempfile
 from typing import Callable, Iterable, List, Optional
 
+from .. import constant
 from .adapters import check_supported
 from .proc import ProcResult, run as default_run
 
@@ -34,7 +35,7 @@ class InstallError(RuntimeError):
 
 
 def _q(arg: str) -> str:
-    """systemd ExecStart tırnaklama: ", \\, % ve $ kaçışları."""
+    """systemd ExecStart quoting: escapes ", \\, % and $."""
     arg = arg.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
     return f'"{arg}"'
 
@@ -47,8 +48,8 @@ def unit_path(scope: str) -> str:
     return os.path.join(SYSTEM_UNIT_DIR if scope == "system" else user_unit_dir(), UNIT_NAME)
 
 
-# Ayrıcalıksız kullanıcı yöneticisi bunları bazı dağıtımlarda uygulayamaz (ör. 218/CAPABILITIES);
-# bu yüzden yalnızca sistem kapsamında kullanılır.
+# An unprivileged user manager cannot apply these on some distributions (e.g. 218/CAPABILITIES),
+# so they are used only in the system scope.
 _SYSTEM_ONLY_HARDENING = [
     "PrivateTmp=yes", "ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectControlGroups=yes",
 ]
@@ -62,11 +63,11 @@ _COMMON_HARDENING = [
 
 def render_unit(scope: str, python_exe: str, allowed_roots: Iterable[str] = (), ipc_group: str = "") -> str:
     if scope not in ("user", "system"):
-        raise InstallError("kapsam user veya system olmalı")
+        raise InstallError(constant.INSTALL_BAD_SCOPE)
     exec_start = f"{_q(python_exe)} -m limon daemon run --scope {scope}"
     lines = [
         "[Unit]",
-        f"Description=Limon AI sistem ajanı ({'sistem' if scope == 'system' else 'kullanıcı oturumu'})",
+        constant.UNIT_DESCRIPTION.format(constant.UNIT_SYSTEM if scope == 'system' else constant.UNIT_USER_SESSION),
         "Documentation=https://github.com/horoslinux/limon",
     ]
     if scope == "system":
@@ -77,7 +78,7 @@ def render_unit(scope: str, python_exe: str, allowed_roots: Iterable[str] = (), 
     lines += ["StateDirectory=limon", "StateDirectoryMode=0700", "RuntimeDirectory=limon",
               "RuntimeDirectoryMode=" + ("0750" if ipc_group else "0700")]
     if scope == "user":
-        # Kabukta export edilen anahtarlar servise ulaşmaz; isteğe bağlı ortam dosyası.
+        # Keys exported in a shell do not reach the service; optional environment file.
         lines.append("EnvironmentFile=-%h/.config/limon/limon.env")
     if scope == "system":
         lines += _SYSTEM_ONLY_HARDENING
@@ -85,7 +86,7 @@ def render_unit(scope: str, python_exe: str, allowed_roots: Iterable[str] = (), 
         lines += [
             f"User={SERVICE_USER}", f"Group={SERVICE_USER}", "SupplementaryGroups=systemd-journal",
             f"Environment=LIMON_CONFIG_DIR={SYSTEM_CONFIG_DIR}",
-            f"EnvironmentFile=-{SYSTEM_CONFIG_DIR}/limon.env",  # API anahtarları burada (0640 root:limon), unit'e gömülmez
+            f"EnvironmentFile=-{SYSTEM_CONFIG_DIR}/limon.env",  # API keys live here (0640 root:limon) and are not embedded in the unit
             "ConfigurationDirectory=limon", "ConfigurationDirectoryMode=0750",
             "ProtectSystem=strict", "ProtectHome=yes", "PrivateDevices=yes", "ProtectClock=yes",
             "ProtectHostname=yes", "CapabilityBoundingSet=", "AmbientCapabilities=",
@@ -97,15 +98,13 @@ def render_unit(scope: str, python_exe: str, allowed_roots: Iterable[str] = (), 
 
 
 def render_polkit_rule(units: Iterable[str]) -> str:
-    """'limon' kullanıcısına YALNIZCA verilen birimler için restart / reset-failed izni."""
+    """Allow the 'limon' user to restart / reset-failed ONLY the given units."""
     names = sorted({u for u in units if _UNIT_NAME_RE.match(u)})
     if not names:
-        raise InstallError("polkit kuralı için açık birim adı gerekli (watch_units / auto_units)")
+        raise InstallError(constant.POLKIT_UNITS_REQUIRED)
     js_list = ", ".join('"' + n + '"' for n in names)
     return (
-        "// limon-daemon: dar yetki. Yalnızca listelenen birimler, yalnızca restart/reset-failed.\n"
-        "polkit.addRule(function(action, subject) {\n"
-        '  if (subject.user !== "' + SERVICE_USER + '") return polkit.Result.NOT_HANDLED;\n'
+        constant.POLKIT_RULE_COMMENT + SERVICE_USER + '") return polkit.Result.NOT_HANDLED;\n'
         '  if (action.id !== "org.freedesktop.systemd1.manage-units") return polkit.Result.NOT_HANDLED;\n'
         "  var units = [" + js_list + "];\n"
         '  var verb = action.lookup("verb");\n'
@@ -118,7 +117,7 @@ def render_polkit_rule(units: Iterable[str]) -> str:
 
 
 def _atomic_write(path: str, content: str, mode: int = 0o644) -> bool:
-    """İçerik aynıysa False; yazdıysa True."""
+    """False if the content is unchanged; True if it was written."""
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as f:
             if f.read() == content:
@@ -155,24 +154,21 @@ class Installer:
 
     def _need(self, res: ProcResult, what: str):
         if not res.ok:
-            raise InstallError(f"{what} başarısız: {(res.err or res.out).strip()[:300]}")
+            raise InstallError(constant.COMMAND_FAILED.format(what, (res.err or res.out).strip()[:300]))
 
     def _preflight(self):
         if self.scope == "user":
             if hasattr(os, "geteuid") and os.geteuid() == 0:
-                raise InstallError("Kullanıcı kapsamı root ile kurulmaz. Normal kullanıcıyla çalıştır, ya da --system kullan.")
+                raise InstallError(constant.INSTALL_USER_AS_ROOT)
             if not os.environ.get("XDG_RUNTIME_DIR"):
-                raise InstallError("XDG_RUNTIME_DIR tanımlı değil: kullanıcı systemd oturumu yok. Bir masaüstü/ssh oturumundan çalıştır.")
+                raise InstallError(constant.INSTALL_NO_RUNTIME_DIR)
         else:
             if os.geteuid() != 0:
-                raise InstallError("Sistem kapsamı kurulumu için bir kez root gerekir (daemon root olarak ÇALIŞMAZ): sudo limon daemon install --system")
+                raise InstallError(constant.INSTALL_NEEDS_ROOT)
             exe = os.path.realpath(self.python_exe)
             if exe.startswith("/home/") or exe.startswith("/root/"):
                 raise InstallError(
-                    f"{exe} ev dizininde; 'limon' servis kullanıcısı buna erişemez (ProtectHome=yes). "
-                    "limon'u herkesin okuyabildiği bir yere kurup --python ile göster, ör.: "
-                    "python3 -m venv /opt/limon && /opt/limon/bin/pip install limon && "
-                    "sudo limon daemon install --system --python /opt/limon/bin/python"
+                    constant.INSTALL_PYTHON_IN_HOME.format(exe)
                 )
 
     def install(self, allowed_roots=(), polkit_units=(), ipc_group="", enable: bool = True, start: bool = False) -> List[str]:
@@ -180,32 +176,32 @@ class Installer:
         done = []
         if self.scope == "system":
             if not shutil.which("useradd") and not self._user_exists():
-                raise InstallError("'useradd' bulunamadı; 'limon' sistem kullanıcısını elle oluşturun.")
+                raise InstallError(constant.INSTALL_NO_USERADD)
             if not self._user_exists():
                 self._need(self._run(["useradd", "--system", "--user-group", "--home-dir", "/var/lib/limon",
                                       "--shell", "/usr/sbin/nologin", SERVICE_USER], timeout=30), "useradd")
-                done.append(f"'{SERVICE_USER}' sistem kullanıcısı oluşturuldu")
+                done.append(constant.SYSTEM_USER_CREATED.format(SERVICE_USER))
             os.makedirs(SYSTEM_CONFIG_DIR, exist_ok=True)
             shutil.chown(SYSTEM_CONFIG_DIR, "root", SERVICE_USER)
             os.chmod(SYSTEM_CONFIG_DIR, 0o750)
             if polkit_units:
                 if _atomic_write(POLKIT_RULE, render_polkit_rule(polkit_units)):
-                    done.append(f"polkit kuralı yazıldı: {POLKIT_RULE}")
+                    done.append(constant.POLKIT_WRITTEN.format(POLKIT_RULE))
             else:
-                done.append("polkit kuralı yazılmadı (watch_units/auto_units boş): servis yeniden başlatma eylemleri yetki hatası verir")
+                done.append(constant.POLKIT_SKIPPED)
         unit = render_unit(self.scope, self.python_exe, allowed_roots, ipc_group)
         path = unit_path(self.scope)
         if _atomic_write(path, unit):
-            done.append(f"unit yazıldı: {path}")
+            done.append(constant.UNIT_WRITTEN.format(path))
         else:
-            done.append(f"unit zaten güncel: {path}")
+            done.append(constant.UNIT_UP_TO_DATE.format(path))
         self._need(self._ctl("daemon-reload"), "systemctl daemon-reload")
         if enable:
             self._need(self._ctl("enable", UNIT_NAME), "systemctl enable")
-            done.append("açılışta/oturumda otomatik başlatma etkin")
+            done.append(constant.AUTOSTART_ENABLED)
         if start:
             self._need(self._ctl("restart", UNIT_NAME), "systemctl restart")
-            done.append("servis başlatıldı")
+            done.append(constant.SERVICE_STARTED)
         return done
 
     def _user_exists(self) -> bool:
@@ -219,19 +215,19 @@ class Installer:
     def uninstall(self, purge: bool = False, state_dir: Optional[str] = None) -> List[str]:
         done = []
         if self.scope == "system" and hasattr(os, "geteuid") and os.geteuid() != 0:
-            raise InstallError("Sistem kapsamını kaldırmak için root gerekir: sudo limon daemon uninstall --system")
-        self._ctl("disable", "--now", UNIT_NAME)  # kurulu değilse hata verir; sorun değil
+            raise InstallError(constant.UNINSTALL_NEEDS_ROOT)
+        self._ctl("disable", "--now", UNIT_NAME)  # fails if not installed; that is fine
         path = unit_path(self.scope)
         if os.path.exists(path):
             os.unlink(path)
-            done.append(f"unit silindi: {path}")
+            done.append(constant.UNIT_REMOVED.format(path))
         if self.scope == "system" and os.path.exists(POLKIT_RULE):
             os.unlink(POLKIT_RULE)
-            done.append(f"polkit kuralı silindi: {POLKIT_RULE}")
+            done.append(constant.POLKIT_REMOVED.format(POLKIT_RULE))
         self._ctl("daemon-reload")
         if purge and state_dir and os.path.isdir(state_dir):
             shutil.rmtree(state_dir)
-            done.append(f"durum dizini silindi: {state_dir}")
+            done.append(constant.STATE_REMOVED.format(state_dir))
         elif state_dir:
-            done.append(f"durum/audit verisi korundu: {state_dir} (silmek için --purge)")
+            done.append(constant.STATE_KEPT.format(state_dir))
         return done

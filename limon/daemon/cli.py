@@ -1,5 +1,5 @@
-"""`limon daemon|events|diagnose|approvals|approve|reject` komutları.
-Ana cli.py yalnızca ayrıştırıcıları ekler ve buraya devreder; mevcut komutlar etkilenmez."""
+"""The `limon daemon|events|diagnose|approvals|approve|reject` commands.
+The main cli.py only adds the parsers and delegates here; other commands are unaffected."""
 
 import datetime
 import os
@@ -7,16 +7,17 @@ import re
 import sys
 from typing import Optional
 
+from .. import constant
 from .. import config as cfgmod
 
-SCOPE_HELP = "kapsam: user (varsayılan, root gerekmez) | system"
+SCOPE_HELP = constant.SCOPE_HELP
 
 
 def parse_duration(text: str) -> int:
     """'30m', '2h', '1d', '90s' -> saniye."""
     m = re.fullmatch(r"\s*(\d+)\s*([smhd]?)\s*", text or "")
     if not m:
-        raise ValueError(f"geçersiz süre: {text!r} (örn. 30m, 2h, 1d)")
+        raise ValueError(constant.INVALID_DURATION.format(text))
     n, unit = int(m.group(1)), m.group(2) or "m"
     return n * {"s": 1, "m": 60, "h": 3600, "d": 86400}[unit]
 
@@ -25,39 +26,34 @@ def add_parsers(sub) -> None:
     def scope_arg(p):
         p.add_argument("--scope", choices=["user", "system"], help=SCOPE_HELP)
 
-    p = sub.add_parser("daemon", help="Arka plan sistem ajanı (systemd) yönetimi")
+    p = sub.add_parser("daemon", help=constant.DAEMON_HELP)
     ds = p.add_subparsers(dest="daemon_cmd", required=True)
-    for name, h in (("start", "daemon'ı başlat (systemd)"), ("stop", "daemon'ı durdur"), ("status", "daemon durumunu göster"),
-                    ("run", "ön planda çalıştır (systemd bu komutu kullanır)")):
+    for name, h in (("start", constant.DAEMON_START_HELP), ("stop", constant.DAEMON_STOP_HELP), ("status", constant.DAEMON_STATUS_HELP),
+                    ("run", constant.DAEMON_RUN_HELP)):
         sp = ds.add_parser(name, help=h)
         scope_arg(sp)
-    pi = ds.add_parser("install", help="systemd servis dosyasını kur")
+    pi = ds.add_parser("install", help=constant.DAEMON_INSTALL_HELP)
     scope_arg(pi)
-    pi.add_argument("--system", action="store_true", help="sistem geneli kurulum (ayrı 'limon' kullanıcısı, bir kez root gerekir)")
-    pi.add_argument("--python", help="servisin kullanacağı Python (varsayılan: şu anki yorumlayıcı)")
-    pi.add_argument("--start", action="store_true", help="kurulumdan sonra başlat")
-    pu = ds.add_parser("uninstall", help="systemd servisini kaldır")
+    pi.add_argument("--system", action="store_true", help=constant.DAEMON_SYSTEM_HELP)
+    pi.add_argument("--python", help=constant.DAEMON_PYTHON_HELP)
+    pi.add_argument("--start", action="store_true", help=constant.DAEMON_START_AFTER_HELP)
+    pu = ds.add_parser("uninstall", help=constant.DAEMON_UNINSTALL_HELP)
     scope_arg(pu)
     pu.add_argument("--system", action="store_true")
-    pu.add_argument("--purge", action="store_true", help="durum/audit verisini de sil")
+    pu.add_argument("--purge", action="store_true", help=constant.DAEMON_PURGE_HELP)
 
-    pe = sub.add_parser("events", help="Daemon'ın kaydettiği sistem olaylarını listele")
+    pe = sub.add_parser("events", help=constant.EVENTS_HELP)
     scope_arg(pe)
     pe.add_argument("-n", "--limit", type=int, default=20)
-    pd = sub.add_parser("diagnose", help="Son dönemdeki sistem sorunlarını AI ile teşhis et (eylem uygulamaz)")
+    pd = sub.add_parser("diagnose", help=constant.DIAGNOSE_HELP)
     scope_arg(pd)
-    pd.add_argument("--last", default="30m", help="geriye bakış süresi (örn. 30m, 2h)")
-    pa = sub.add_parser("approvals", help="Onay bekleyen işlemleri listele")
+    pd.add_argument("--last", default="30m", help=constant.DIAGNOSE_LAST_HELP)
+    pa = sub.add_parser("approvals", help=constant.APPROVALS_HELP)
     scope_arg(pa)
-    for name, h in (("approve", "bekleyen işlemi onayla"), ("reject", "bekleyen işlemi reddet")):
+    for name, h in (("approve", constant.APPROVE_HELP), ("reject", constant.REJECT_HELP)):
         sp = sub.add_parser(name, help=h)
         scope_arg(sp)
-        sp.add_argument("task_id", help="görev kimliği (limon approvals ile görülür)")
-
-
-def _c():
-    from .. import cli as m
-    return m
+        sp.add_argument("task_id", help=constant.TASK_ID_HELP)
 
 
 def _ts(t: float) -> str:
@@ -74,25 +70,24 @@ def _setup(args, cfg: dict):
 
 
 def make_provider_factory(cfg: dict):
-    """Daemon için provider kurucu. cli.build_provider gibi sys.exit ETMEZ: hata fırlatır,
-    daemon bunu sınırlı tekrar denemeyle ele alır."""
+    """Provider factory for the daemon. Unlike cli.build_provider it does NOT call sys.exit: it raises,
+    and the daemon handles that with limited retries."""
     from ..providers import create_provider
 
     def factory():
         name = cfg["provider"]
         key = cfgmod.get_api_key(cfg, name)
         if name != "ollama" and not key:
-            raise RuntimeError(f"{name} için API anahtarı bulunamadı (401 yetkisiz): config.json veya ortam dosyasını kontrol edin")
+            raise RuntimeError(constant.DAEMON_MISSING_API_KEY.format(name))
         return create_provider(name, api_key=key, model=cfg["model"], ollama_host=cfg.get("ollama_host", ""))
     return factory
 
 
 def dispatch(args) -> Optional[int]:
-    """Daemon ile ilgili komut ise çalıştırıp çıkış kodu döndürür; değilse None."""
+    """Run a daemon-related command and return its exit code; return None for other commands."""
     cmd = args.command
     if cmd not in ("daemon", "events", "diagnose", "approvals", "approve", "reject"):
         return None
-    c = _c()
     try:
         cfg = cfgmod.load_config()
         dcfg, paths = _setup(args, cfg)
@@ -103,7 +98,7 @@ def dispatch(args) -> Optional[int]:
         from .adapters.base import UnsupportedPlatformError
         from .install import InstallError
         if isinstance(e, (UnsupportedPlatformError, InstallError, ValueError, ConnectionError)):
-            print(f"{c.RED}Hata: {e}{c.RESET}")
+            print(f"{constant.RED}Error: {e}{constant.RESET}")
             return 1
         raise
 
@@ -117,7 +112,6 @@ def _daemon(args, cfg, dcfg, paths) -> int:
     from .adapters import check_supported
     from .install import Installer, UNIT_NAME
     from .ipc import request
-    c = _c()
     sub = args.daemon_cmd
 
     if sub == "run":
@@ -127,10 +121,10 @@ def _daemon(args, cfg, dcfg, paths) -> int:
         check_supported()
         res = _ctl(dcfg, sub, UNIT_NAME)
         if not res.ok:
-            hint = " Önce: limon daemon install" if "not found" in res.err.lower() or "not-found" in res.err.lower() else ""
-            print(f"{c.RED}Hata: systemctl {sub} başarısız: {res.err.strip()[:200]}{c.RESET}{hint}")
+            hint = constant.DAEMON_INSTALL_FIRST_HINT if "not found" in res.err.lower() or "not-found" in res.err.lower() else ""
+            print(constant.SYSTEMCTL_FAILED.format(constant.RED, sub, res.err.strip()[:200], constant.RESET, hint))
             return 1
-        print(f"{c.GREEN}✓ daemon {'başlatıldı' if sub == 'start' else 'durduruldu'} ({dcfg.scope}){c.RESET}")
+        print(f"{constant.GREEN}✓ daemon {'started' if sub == 'start' else 'stopped'} ({dcfg.scope}){constant.RESET}")
         return 0
 
     if sub == "status":
@@ -140,37 +134,36 @@ def _daemon(args, cfg, dcfg, paths) -> int:
             active = (_ctl(dcfg, "is-active", UNIT_NAME).out.strip() or "?")
             enabled = (_ctl(dcfg, "is-enabled", UNIT_NAME).out.strip() or "?")
         except Exception as e:
-            print(f"{c.DIM}systemd bilgisi alınamadı: {e}{c.RESET}")
-        print(f"{c.BOLD}limon daemon{c.RESET} (kapsam: {dcfg.scope})  servis: {active}  otomatik başlatma: {enabled}")
+            print(constant.SYSTEMD_STATUS_UNAVAILABLE.format(constant.DIM, e, constant.RESET))
+        print(constant.DAEMON_STATUS_LINE.format(constant.BOLD, constant.RESET, dcfg.scope, active, enabled))
         try:
             st = request(paths, "status", timeout=5)
-            print(f"  mod: {st['mode']} | pid: {st['pid']} | çalışma: {st['uptime']}s | sürüm: {st['version']}")
-            print(f"  açık olay: {st['open_events']} | bekleyen onay: {st['pending_approvals']}")
+            print(constant.DAEMON_STATUS_DETAIL.format(st['mode'], st['pid'], st['uptime'], st['version']))
+            print(constant.DAEMON_STATUS_COUNTS.format(st['open_events'], st['pending_approvals']))
             return 0
         except (ConnectionError, RuntimeError) as e:
-            print(f"  {c.YELLOW}IPC yanıt vermiyor: {e}{c.RESET}")
+            print(constant.IPC_NOT_RESPONDING.format(constant.YELLOW, e, constant.RESET))
             return 3 if active != "active" else 1
 
     if sub == "install":
-        ins = Installer(dcfg.scope, python_exe=args.python)  # dcfg.scope: --system / --scope / config sırasıyla çözülmüştür
+        ins = Installer(dcfg.scope, python_exe=args.python)  # dcfg.scope is already resolved in the order --system / --scope / config
         units = [u for u in dcfg.watch_units + dcfg.auto_units if "*" not in u and "?" not in u]
         for line in ins.install(allowed_roots=dcfg.allowed_roots, polkit_units=units, ipc_group=dcfg.ipc_group, start=args.start):
-            print(f"{c.GREEN}✓{c.RESET} {line}")
-        print(f"\n{c.DIM}Daemon varsayılan olarak 'report' modundadır: teşhis eder ama kendiliğinden bir şey uygulamaz.")
+            print(f"{constant.GREEN}✓{constant.RESET} {line}")
+        print(constant.DAEMON_REPORT_MODE_NOTICE.format(constant.DIM))
         if ins.scope == "user":
             if cfg["provider"] != "ollama" and not cfg.get("api_keys", {}).get(cfg["provider"]):
-                print("DİKKAT: API anahtarı config.json'da yok. Servis kabuktaki ortam değişkenlerini görmez: "
-                      "'limon config' ile kaydedin ya da ~/.config/limon/limon.env dosyasına yazın.")
-            print("Oturum kapalıyken de çalışması için (isteğe bağlı): loginctl enable-linger $USER")
+                print(constant.DAEMON_API_KEY_WARNING)
+            print(constant.DAEMON_LINGER_HINT)
         else:
-            print(f"API anahtarını /etc/limon/limon.env dosyasına (0640 root:limon) yazın, örn. ANTHROPIC_API_KEY=...; ayarlar için /etc/limon/config.json")
-        print(f"Başlatmak için: limon daemon start{c.RESET}")
+            print(constant.DAEMON_SYSTEM_KEY_HINT)
+        print(constant.DAEMON_START_HINT.format(constant.RESET))
         return 0
 
     if sub == "uninstall":
         ins = Installer(dcfg.scope)
         for line in ins.uninstall(purge=args.purge, state_dir=paths.state_dir):
-            print(f"{c.GREEN}✓{c.RESET} {line}")
+            print(f"{constant.GREEN}✓{constant.RESET} {line}")
         return 0
     return 1
 
@@ -178,28 +171,26 @@ def _daemon(args, cfg, dcfg, paths) -> int:
 def _run_foreground(cfg, dcfg, paths) -> int:
     from .adapters import detect_platform
     from .service import LimonDaemon
-    c = _c()
     platform = detect_platform(dcfg)
     try:
         if os.path.exists(cfgmod.CONFIG_PATH) and os.stat(cfgmod.CONFIG_PATH).st_mode & 0o077:
-            print(f"Uyarı: {cfgmod.CONFIG_PATH} izinleri gevşek (API anahtarı içerebilir); chmod 600 önerilir.", file=sys.stderr)
+            print(constant.CONFIG_PERMISSIONS_WARNING.format(cfgmod.CONFIG_PATH), file=sys.stderr)
     except OSError:
         pass
     from .websearch import build_backend
     backend, warn = build_backend(dcfg, cfg)
     if warn:
-        print(f"Uyarı: {warn}", file=sys.stderr)
+        print(f"Warning: {warn}", file=sys.stderr)
     daemon = LimonDaemon(dcfg, paths, platform, make_provider_factory(cfg), search_backend=backend)
     if backend:
-        print(f"internet araması etkin ({backend.name}): sorgular temizlenip bu hizmete gönderilir; kayıt: audit günlüğü", flush=True)
-    print(f"limon daemon çalışıyor (kapsam={dcfg.scope}, mod={dcfg.mode}, durum={paths.state_dir})", flush=True)
+        print(constant.WEB_SEARCH_ENABLED.format(backend.name), flush=True)
+    print(constant.DAEMON_RUNNING.format(dcfg.scope, dcfg.mode, paths.state_dir), flush=True)
     daemon.run_forever()
     return 0
 
 
 def _client(args, cmd, dcfg, paths) -> int:
     from .ipc import request
-    c = _c()
 
     def call(op, params=None, timeout=20):
         return request(paths, op, params, timeout=timeout)
@@ -210,41 +201,41 @@ def _client(args, cmd, dcfg, paths) -> int:
         except ConnectionError:
             events = _offline_events(paths, args.limit)
             if events is None:
-                print(f"{c.YELLOW}Daemon çalışmıyor ve kayıtlı olay yok.{c.RESET}")
+                print(constant.NOT_RUNNING_NO_EVENTS.format(constant.YELLOW, constant.RESET))
                 return 0
-            print(f"{c.DIM}(daemon çalışmıyor; kayıtlı veriler gösteriliyor){c.RESET}")
+            print(constant.SHOWING_RECORDED_DATA.format(constant.DIM, constant.RESET))
         if not events:
-            print("Kayıtlı olay yok.")
+            print(constant.NO_RECORDED_EVENTS)
             return 0
         for e in events:
-            col = c.RED if e["severity"] == "critical" else c.YELLOW if e["severity"] == "warning" else c.DIM
-            print(f"{col}#{e['id']:<4}{c.RESET} {_ts(e['last_seen'])}  {col}{e['severity']:<8}{c.RESET} {e['status']:<18} x{e['count']:<3} {e['summary']}")
+            col = constant.RED if e["severity"] == "critical" else constant.YELLOW if e["severity"] == "warning" else constant.DIM
+            print(f"{col}#{e['id']:<4}{constant.RESET} {_ts(e['last_seen'])}  {col}{e['severity']:<8}{constant.RESET} {e['status']:<18} x{e['count']:<3} {e['summary']}")
             if e.get("diagnosis"):
-                print(f"      {c.DIM}teşhis: {e['diagnosis']}{c.RESET}")
+                print(f"      {constant.DIM}diagnosis: {e['diagnosis']}{constant.RESET}")
         return 0
 
     if cmd == "diagnose":
         window = parse_duration(args.last)
-        print(f"{c.DIM}Son {window // 60} dakika için teşhis isteniyor (sağlayıcıya yalnızca süzülmüş log/durum bilgisi gider)...{c.RESET}")
+        print(constant.REQUESTING_DIAGNOSIS.format(constant.DIM, window // 60, constant.RESET))
         try:
             r = call("diagnose", {"window": window}, timeout=150)
         except ConnectionError:
-            print(f"{c.RED}Daemon çalışmıyor.{c.RESET} Teşhis daemon üzerinden yapılır: limon daemon start")
+            print(constant.DIAGNOSIS_NEEDS_DAEMON.format(constant.RED, constant.RESET))
             return 1
         if r.get("error") or "summary" not in r:
-            print(f"{c.RED}Teşhis alınamadı:{c.RESET} {r.get('error') or r.get('status')}\n{c.DIM}Olay kayıtlı; daemon sınırlı sayıda otomatik tekrar deneyecek (limon events).{c.RESET}")
+            print(constant.DIAGNOSIS_UNAVAILABLE.format(constant.RED, constant.RESET, r.get('error') or r.get('status'), constant.DIM, constant.RESET))
             return 1
-        print(f"\n{c.BOLD}{r['summary']}{c.RESET}  [{r['severity']}, güven {r['confidence']:.0%}]")
+        print(f"\n{constant.BOLD}{r['summary']}{constant.RESET}  [{r['severity']}, confidence {r['confidence']:.0%}]")
         if r["root_cause"]:
-            print(f"  Olası neden: {r['root_cause']}")
+            print(constant.POSSIBLE_CAUSE.format(r['root_cause']))
         for t in r["tasks"]:
-            st = {"pending": f"{c.YELLOW}onay bekliyor{c.RESET}: limon approve {t['id']}", "denied": f"{c.RED}politika reddetti{c.RESET}",
-                  "executed": f"{c.GREEN}uygulandı{c.RESET}"}.get(t["status"], t["status"])
+            st = {"pending": constant.TASK_PENDING_APPROVAL.format(constant.YELLOW, constant.RESET, t['id']), "denied": constant.TASK_DENIED_BY_POLICY.format(constant.RED, constant.RESET),
+                  "executed": f"{constant.GREEN}executed{constant.RESET}"}.get(t["status"], t["status"])
             print(f"  • {t['action']['type']} {t['action'].get('unit') or t['action'].get('path', '')}  (risk {t['risk']}/10) → {st}")
             if t["status"] == "denied":
-                print(f"    {c.DIM}{t['reasons']}{c.RESET}")
+                print(f"    {constant.DIM}{t['reasons']}{constant.RESET}")
         for rej in r["rejected"]:
-            print(f"  {c.DIM}atılan geçersiz öneri: {rej}{c.RESET}")
+            print(constant.REJECTED_SUGGESTION.format(constant.DIM, rej, constant.RESET))
         return 0
 
     if cmd == "approvals":
@@ -252,18 +243,18 @@ def _client(args, cmd, dcfg, paths) -> int:
             items = call("approvals")["approvals"]
         except ConnectionError:
             items = _offline_approvals(paths)
-            print(f"{c.DIM}(daemon çalışmıyor; kayıtlı kuyruk gösteriliyor){c.RESET}")
+            print(constant.SHOWING_RECORDED_QUEUE.format(constant.DIM, constant.RESET))
         if not items:
-            print("Onay bekleyen işlem yok.")
+            print(constant.NO_PENDING_APPROVALS)
             return 0
         for t in items:
             bar = "█" * t["risk"] + "░" * (10 - t["risk"])
             a = t["action"]
-            print(f"{c.BOLD}{t['id']}{c.RESET}  [{bar}] {t['risk']}/10  {a['type']} {a.get('unit') or a.get('path', '')}")
-            print(f"    olay: {t['event']}\n    neden: {t['reasons']}")
+            print(f"{constant.BOLD}{t['id']}{constant.RESET}  [{bar}] {t['risk']}/10  {a['type']} {a.get('unit') or a.get('path', '')}")
+            print(constant.APPROVAL_EVENT_REASONS.format(t['event'], t['reasons']))
             if a["type"] == "edit_file":
-                print(f"    {c.DIM}- {a['old_string'][:200]!r}\n    + {a['new_string'][:200]!r}{c.RESET}")
-            print(f"    son geçerlilik: {_ts(t['expires'])}\n    → limon approve {t['id']}   |   limon reject {t['id']}")
+                print(f"    {constant.DIM}- {a['old_string'][:200]!r}\n    + {a['new_string'][:200]!r}{constant.RESET}")
+            print(constant.APPROVAL_EXPIRES.format(_ts(t['expires']), t['id'], t['id']))
         return 0
 
     if cmd in ("approve", "reject"):
@@ -271,16 +262,16 @@ def _client(args, cmd, dcfg, paths) -> int:
             r = call(cmd, {"id": args.task_id})
         except ConnectionError:
             r = _offline_decide(paths, dcfg, cmd, args.task_id)
-            print(f"{c.YELLOW}Daemon çalışmıyor: karar kuyruğa yazıldı, daemon başlayınca işlenecek.{c.RESET}")
+            print(constant.DECISION_QUEUED.format(constant.YELLOW, constant.RESET))
         except RuntimeError as e:
-            print(f"{c.RED}Hata: {e}{c.RESET}")
+            print(f"{constant.RED}Error: {e}{constant.RESET}")
             return 1
-        print(f"{c.GREEN}✓ {args.task_id}: {r['status']}{c.RESET}" + (" (daemon yürütecek; sonuç: limon events)" if cmd == "approve" else ""))
+        print(f"{constant.GREEN}✓ {args.task_id}: {r['status']}{constant.RESET}" + (constant.DAEMON_WILL_EXECUTE if cmd == "approve" else ""))
         return 0
     return 1
 
 
-# ---- daemon çalışmıyorken doğrudan (yalnızca aynı kullanıcı, dosya izinleri koruması) -------------------
+# ---- direct access while the daemon is not running (same user only, protected by file permissions) ----
 
 def _open_store(paths):
     from .store import Store
@@ -291,16 +282,8 @@ def _offline_events(paths, limit):
     st = _open_store(paths)
     if st is None:
         return None
-    import json
-    out = []
-    for e in st.list_events(limit):
-        d = {}
-        try:
-            d = json.loads(e["diagnosis"]) if e["diagnosis"] else {}
-        except ValueError:
-            pass
-        out.append({**{k: e[k] for k in ("id", "kind", "unit", "severity", "summary", "status", "count", "first_seen", "last_seen", "note")},
-                    "diagnosis": d.get("summary", ""), "root_cause": d.get("root_cause", "")})
+    from .views import event_view
+    out = [event_view(e) for e in st.list_events(limit)]
     st.close()
     return out
 
@@ -309,13 +292,9 @@ def _offline_approvals(paths):
     st = _open_store(paths)
     if st is None:
         return []
-    import json
     from .approvals import Approvals
-    out = []
-    for t in Approvals(st, 0).pending():
-        ev = st.get_event(t["event_id"]) or {}
-        out.append({"id": t["id"], "action": json.loads(t["action"]), "risk": t["risk"], "reasons": t["reasons"],
-                    "event": ev.get("summary", ""), "expires": t["expires"], "created": t["created"]})
+    from .views import approval_view
+    out = [approval_view(st, t) for t in Approvals(st, 0).pending()]
     st.close()
     return out
 
@@ -324,7 +303,7 @@ def _offline_decide(paths, dcfg, cmd, task_id):
     from .approvals import ApprovalError, Approvals
     st = _open_store(paths)
     if st is None:
-        raise ConnectionError("durum veritabanı yok; bekleyen işlem bulunamadı")
+        raise ConnectionError(constant.STATE_DB_MISSING)
     try:
         a = Approvals(st, dcfg.approval_ttl)
         try:

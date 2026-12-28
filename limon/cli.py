@@ -1,9 +1,7 @@
-"""
-limon.cli
----------
-Terminal arayüzü: REPL döngüsü, tool onay promptları, renkli çıktı ve
-`limon config` ile ilk kurulum sihirbazı.
-"""
+"Terminal interface, interactive session, and setup wizard."
+
+from . import constant
+from .constant import RESET, BOLD, DIM, RED, GREEN, YELLOW, BLUE, MAGENTA, CYAN, BANNER, TOOL_ICONS
 
 import argparse
 import os
@@ -18,50 +16,20 @@ from .danger import DangerAssessment
 from .errors import ProviderError, humanize_provider_error
 from .providers import PROVIDER_CHOICES, create_provider
 
-RESET = "\033[0m"
-BOLD = "\033[1m"
-DIM = "\033[2m"
-RED = "\033[31m"
-GREEN = "\033[32m"
-YELLOW = "\033[33m"
-BLUE = "\033[34m"
-MAGENTA = "\033[35m"
-CYAN = "\033[36m"
 
-BANNER = f"""
-{YELLOW}{BOLD}  ██╗     ██╗███╗   ███╗ ██████╗ ███╗   ██╗{RESET}
-{YELLOW}{BOLD}  ██║     ██║████╗ ████║██╔═══██╗████╗  ██║{RESET}
-{YELLOW}{BOLD}  ██║     ██║██╔████╔██║██║   ██║██╔██╗ ██║{RESET}
-{YELLOW}{BOLD}  ██║     ██║██║╚██╔╝██║██║   ██║██║╚██╗██║{RESET}
-{YELLOW}{BOLD}  ███████╗██║██║ ╚═╝ ██║╚██████╔╝██║ ╚████║{RESET}
-{YELLOW}{BOLD}  ╚══════╝╚═╝╚═╝     ╚═╝ ╚═════╝ ╚═╝  ╚═══╝{RESET}
-{DIM}  Your AI command assistant{RESET}
-"""
 
-TOOL_ICONS = {
-    "read_file": "📄",
-    "write_file": "✏️",
-    "edit_file": "🔧",
-    "grep": "🔎",
-    "glob": "🗂️",
-    "web_fetch": "🌐",
-    "delete_file": "🗑️",
-    "list_dir": "📁",
-    "run_command": "🖥️",
-    "get_current_datetime": "🕒",
-}
 
 
 class CLIToolDecision(ToolDecision):
     def on_tool_start(self, tool_name, args):
         icon = TOOL_ICONS.get(tool_name, "🔧")
         summary = _summarize_args(tool_name, args)
-        print(f"{DIM}{icon} {tool_name} {summary}{RESET}")
+        print(constant.TOOL_START.format(DIM, icon, tool_name, summary, RESET))
 
     def on_tool_result(self, tool_name, result):
         first_line = result.strip().splitlines()[0] if result.strip() else ""
-        if "HATA" in first_line:
-            print(f"{RED}  ✗ {first_line}{RESET}")
+        if "ERROR" in first_line:
+            print(constant.TOOL_ERROR_LINE.format(RED, first_line, RESET))
 
     def ask(self, tool_name: str, args: dict, assessment: DangerAssessment) -> bool:
         icon = TOOL_ICONS.get(tool_name, "🔧")
@@ -69,11 +37,11 @@ class CLIToolDecision(ToolDecision):
         bar = "█" * assessment.score + "░" * (10 - assessment.score)
         color = RED if assessment.score >= 8 else YELLOW
         print()
-        print(f"{color}{BOLD}⚠ APPROVAL REQUIRED{RESET}  [{color}{bar}{RESET}] {assessment.score}/10")
-        print(f"  {icon} {BOLD}{tool_name}{RESET} {summary}")
-        print(f"  {DIM}Reason: {assessment.describe()}{RESET}")
+        print(constant.APPROVAL_REQUIRED_10.format(color, BOLD, RESET, color, bar, RESET, assessment.score))
+        print(constant.TOOL_APPROVAL_DETAIL.format(icon, BOLD, tool_name, RESET, summary))
+        print(constant.REASON.format(DIM, assessment.describe(), RESET))
         try:
-            answer = input(f"  Continue? [{GREEN}y{RESET}es / {RED}n{RESET}o]: ").strip().lower()
+            answer = input(constant.CONTINUE_YES_NO.format(GREEN, RESET, RED, RESET)).strip().lower()
         except (EOFError, KeyboardInterrupt):
             print()
             return False
@@ -97,10 +65,9 @@ def _summarize_args(tool_name: str, args: dict) -> str:
 
 
 def select_model(cfg: dict, previous_provider: str = "") -> str:
-    """Seçim listesiyle model seçtirir (canlı liste; alınamazsa elle giriş).
-    Sihirbaz ve REPL'deki /model tarafından kullanılır."""
-    from .models import list_models
-    from .picker import choose_model
+    "Select a model from the live list or enter its name manually."
+    from .services.models import list_models
+    from .services.picker import choose_model
 
     provider = cfg["provider"]
     suggested = cfgmod.suggest_model(
@@ -110,75 +77,75 @@ def select_model(cfg: dict, previous_provider: str = "") -> str:
     def fetch():
         key = cfgmod.get_api_key(cfg, provider)
         if provider != "ollama" and not key:
-            raise RuntimeError("an API key is required to fetch the list")
+            raise RuntimeError(constant.API_KEY_REQUIRED_FOR_LIST)
         try:
             return list_models(provider, api_key=key, ollama_host=cfg.get("ollama_host", ""))
         except Exception as e:
             raise RuntimeError(humanize_provider_error(e))
 
-    print(f"\n{BOLD}Select a model{RESET} ({provider})")
+    print(constant.SELECT_A_MODEL.format(BOLD, RESET, provider))
     return choose_model(suggested, fetch, current=cfg.get("model", ""))
 
 
 def run_setup_wizard():
     cfg = cfgmod.load_config()
     print(BANNER)
-    print("Initial setup / settings\n")
+    print(constant.INITIAL_SETUP_SETTINGS)
 
     try:
-        print("Select a provider:")
+        print(constant.SELECT_A_PROVIDER)
         for i, p in enumerate(PROVIDER_CHOICES, 1):
             marker = " (current)" if p == cfg["provider"] else ""
-            print(f"  {i}. {p}{marker}")
+            print(constant.PROVIDER_OPTION.format(i, p, marker))
         previous_provider = cfg["provider"]
-        choice = input(f"Selection [{PROVIDER_CHOICES.index(cfg['provider'])+1}]: ").strip()
+        choice = input(constant.SELECTION.format(PROVIDER_CHOICES.index(cfg['provider'])+1)).strip()
         if choice:
             try:
                 cfg["provider"] = PROVIDER_CHOICES[int(choice) - 1]
             except (ValueError, IndexError):
-                print(f"{RED}Invalid selection; keeping the current provider.{RESET}")
+                print(constant.INVALID_SELECTION_KEEPING_THE_CURRENT_PROVIDER.format(RED, RESET))
 
-        # Sıra: sağlayıcı -> anahtar/host -> model. Canlı model listesi için anahtar önce gerekir.
+        # Select the provider, then the key or host, then the model. Live lists require a key.
         if cfg["provider"] in ("openai", "gemini", "claude"):
             current = cfg["api_keys"].get(cfg["provider"], "")
             masked = (current[:4] + "..." + current[-4:]) if len(current) > 8 else ("(none)" if not current else current)
-            key = input(f"{cfg['provider']} API key [{masked}]: ").strip()
+            key = input(constant.API_KEY.format(cfg['provider'], masked)).strip()
             if key:
                 cfg["api_keys"][cfg["provider"]] = key
         else:
-            host = input(f"Ollama host [{cfg.get('ollama_host')}]: ").strip()
+            host = input(constant.OLLAMA_HOST.format(cfg.get('ollama_host'))).strip()
             if host:
                 cfg["ollama_host"] = host
 
         cfg["model"] = select_model(cfg, previous_provider=previous_provider)
 
-        threshold = input(f"Approval threshold (0-10) [{cfg.get('danger_threshold')}]: ").strip()
+        threshold = input(constant.APPROVAL_THRESHOLD_0_10.format(cfg.get('danger_threshold'))).strip()
         if threshold:
             try:
                 cfg["danger_threshold"] = max(0, min(10, int(threshold)))
             except ValueError:
                 pass
     except (EOFError, KeyboardInterrupt):
-        print(f"\n{YELLOW}Setup cancelled; changes were not saved.{RESET}")
+        print(constant.SETUP_CANCELLED_CHANGES_WERE_NOT_SAVED.format(YELLOW, RESET))
         sys.exit(1)
 
     cfgmod.save_config(cfg)
-    print(f"\n{GREEN}✓ Ayarlar kaydedildi:{RESET} {cfgmod.CONFIG_PATH}\n")
+    print(constant.SETTINGS_SAVED.format(GREEN, RESET, cfgmod.CONFIG_PATH))
 
 
 def build_provider(cfg: dict):
     provider_name = cfg["provider"]
     api_key = cfgmod.get_api_key(cfg, provider_name)
     if provider_name != "ollama" and not api_key:
-        print(f"{RED}Error: {provider_name} is missing an API key.{RESET}")
-        print(f"  Run 'limon config' or set the environment variable.")
+        print(constant.MISSING_API_KEY.format(RED, provider_name, RESET))
+        print(constant.RUN_LIMON_CONFIG_OR_SET_THE)
         sys.exit(1)
     try:
         return create_provider(
             provider_name, api_key=api_key, model=cfg["model"], ollama_host=cfg.get("ollama_host", "")
         )
     except RuntimeError as e:
-        print(f"{RED}Error: {e}{RESET}")
+        print(constant.ERROR.format(RED, e, RESET))
         sys.exit(1)
 
 
@@ -188,16 +155,16 @@ def repl(cfg: dict):
     decision = CLIToolDecision()
 
     print(BANNER)
-    print(f"{DIM}provider: {cfg['provider']} | model: {cfg['model']} | threshold: {cfg.get('danger_threshold')}{RESET}")
+    print(constant.PROVIDER_MODEL_THRESHOLD.format(DIM, cfg['provider'], cfg['model'], cfg.get('danger_threshold'), RESET))
     from .agent import find_project_instructions
     proj = find_project_instructions()
     if proj:
-        print(f"{DIM}project instructions loaded: {proj[0]}{RESET}")
-    print(f"{DIM}/model: select model | /config: settings | /reset: clear conversation | exit / Ctrl+D to quit{RESET}\n")
+        print(constant.PROJECT_INSTRUCTIONS_LOADED.format(DIM, proj[0], RESET))
+    print(constant.REPL_HELP.format(DIM, RESET))
 
     while True:
         try:
-            user_input = input(f"{CYAN}{BOLD}> {RESET}").strip()
+            user_input = input(constant.INPUT_PROMPT.format(CYAN, BOLD, RESET)).strip()
         except (EOFError, KeyboardInterrupt):
             print()
             break
@@ -211,7 +178,7 @@ def repl(cfg: dict):
             cfg = cfgmod.load_config()
             provider = build_provider(cfg)
             agent = Agent(provider, danger_threshold=cfg.get("danger_threshold", 5))
-            print(f"{DIM}provider: {cfg['provider']} | model: {cfg['model']} | threshold: {cfg.get('danger_threshold')}{RESET}")
+            print(constant.PROVIDER_MODEL_THRESHOLD.format(DIM, cfg['provider'], cfg['model'], cfg.get('danger_threshold'), RESET))
             continue
         if user_input.lower() in ("/model",):
             try:
@@ -222,11 +189,11 @@ def repl(cfg: dict):
             cfgmod.save_config(cfg)
             provider = build_provider(cfg)
             agent = Agent(provider, danger_threshold=cfg.get("danger_threshold", 5))
-            print(f"{DIM}provider: {cfg['provider']} | model: {cfg['model']} | threshold: {cfg.get('danger_threshold')}{RESET}")
+            print(constant.PROVIDER_MODEL_THRESHOLD.format(DIM, cfg['provider'], cfg['model'], cfg.get('danger_threshold'), RESET))
             continue
         if user_input.lower() in ("/reset",):
             agent.history = []
-            print(f"{DIM}Conversation history cleared.{RESET}")
+            print(constant.CONVERSATION_HISTORY_CLEARED.format(DIM, RESET))
             continue
 
         attempts = 0
@@ -235,17 +202,17 @@ def repl(cfg: dict):
                 answer = agent.run_turn(user_input, decision)
                 break
             except ProviderError as e:
-                print(f"{RED}Error: {e}{RESET}")
+                print(constant.ERROR.format(RED, e, RESET))
                 if e.retry_after is None or attempts >= 1:
                     answer = ""
                     break
                 attempts += 1
                 wait = int(e.retry_after) + 1
-                print(f"{YELLOW}Retrying in {wait} seconds...{RESET}")
+                print(constant.RETRYING_IN_SECONDS.format(YELLOW, wait, RESET))
                 time.sleep(wait)
                 continue
             except Exception as e:
-                print(f"{RED}Error: {e}{RESET}")
+                print(constant.ERROR.format(RED, e, RESET))
                 answer = ""
                 break
 
@@ -255,81 +222,81 @@ def repl(cfg: dict):
 
 
 def show_models(provider: str = ""):
-    """`limon models [sağlayıcı]`: sağlayıcının canlı model listesini yazdır."""
-    from .models import list_models
+    "Print the provider's current model list."
+    from .services.models import list_models
 
     cfg = cfgmod.load_config()
     provider = provider or cfg["provider"]
     api_key = cfgmod.get_api_key(cfg, provider)
     if provider != "ollama" and not api_key:
-        print(f"{RED}Error: {provider} is missing an API key.{RESET} 'limon config' to configure it.")
+        print(constant.MISSING_API_KEY_CONFIG_HINT.format(RED, provider, RESET))
         sys.exit(1)
     try:
         models = list_models(provider, api_key=api_key, ollama_host=cfg.get("ollama_host", ""))
     except Exception as e:
-        print(f"{RED}Error: {humanize_provider_error(e)}{RESET}")
+        print(constant.ERROR.format(RED, humanize_provider_error(e), RESET))
         sys.exit(1)
     if not models:
-        print(f"{YELLOW}{provider} has no available models.{RESET}")
+        print(constant.HAS_NO_AVAILABLE_MODELS.format(YELLOW, provider, RESET))
         return
     current = cfg["model"] if provider == cfg["provider"] else ""
-    print(f"{BOLD}{provider}{RESET} models ({len(models)}):")
+    print(constant.MODELS.format(BOLD, provider, RESET, len(models)))
     for m in models:
         mark = f"  {GREEN}← selected{RESET}" if m == current else ""
-        print(f"  {m}{mark}")
-    print(f"\n{DIM}To select: limon config{RESET}")
+        print(constant.INDENTED_TEXT.format(m, mark))
+    print(constant.TO_SELECT_LIMON_CONFIG.format(DIM, RESET))
 
 
 def uninstall():
-    """Limon ayarlarını ve yapılandırma dosyalarını kaldır."""
-    print(f"{YELLOW}{BOLD}⚠ Warning: Limon configuration will be deleted!{RESET}\n")
-    print(f"This will delete the following files:")
-    print(f"  {cfgmod.CONFIG_DIR}/\n")
+    "Remove Limon configuration files."
+    print(constant.CONFIG_DELETE_WARNING.format(YELLOW, BOLD, RESET))
+    print(constant.THIS_WILL_DELETE_THE_FOLLOWING_FILES)
+    print(constant.INDENTED_LINE.format(cfgmod.CONFIG_DIR))
     
     try:
-        confirm = input(f"Are you sure? [{RED}n{RESET}o / {GREEN}y{RESET}es]: ").strip().lower()
+        confirm = input(constant.ARE_YOU_SURE_NO_YES.format(RED, RESET, GREEN, RESET)).strip().lower()
     except (EOFError, KeyboardInterrupt):
-        print(f"\n{YELLOW}Operation cancelled.{RESET}")
+        print(constant.OPERATION_CANCELLED_2.format(YELLOW, RESET))
         return
     
     if confirm not in ("e", "evet", "y", "yes"):
-        print(f"{YELLOW}Operation cancelled.{RESET}")
+        print(constant.OPERATION_CANCELLED.format(YELLOW, RESET))
         return
     
     try:
         if os.path.exists(cfgmod.CONFIG_DIR):
             shutil.rmtree(cfgmod.CONFIG_DIR)
-            print(f"\n{GREEN}✓ Limon configuration deleted.{RESET}")
+            print(constant.LIMON_CONFIGURATION_DELETED.format(GREEN, RESET))
         else:
-            print(f"\n{YELLOW}No configuration files exist.{RESET}")
+            print(constant.NO_CONFIGURATION_FILES_EXIST.format(YELLOW, RESET))
     except Exception as e:
-        print(f"{RED}Error: {e}{RESET}")
+        print(constant.ERROR.format(RED, e, RESET))
         sys.exit(1)
     
-    print(f"\nTo remove the package completely:")
-    print(f"  {CYAN}\"{sys.executable}\" -m pip uninstall limon{RESET}")
+    print(constant.TO_REMOVE_THE_PACKAGE_COMPLETELY)
+    print(constant.PIP_UNINSTALL_COMMAND.format(CYAN, sys.executable, RESET))
     shortcut = shutil.which("limon")
     if shortcut:
-        print(f"You can then remove the shortcut: {shortcut}")
+        print(constant.YOU_CAN_THEN_REMOVE_THE_SHORTCUT.format(shortcut))
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="limon", description="Your AI command assistant")
+    parser = argparse.ArgumentParser(prog="limon", description=constant.CLI_DESCRIPTION)
     sub = parser.add_subparsers(dest="command")
-    sub.add_parser("config", help="Configure provider, API key and threshold")
-    sub.add_parser("uninstall", help="Remove Limon configuration and settings")
-    p_models = sub.add_parser("models", help="Show the provider's current models")
-    p_models.add_argument("provider", nargs="?", choices=PROVIDER_CHOICES, help="default: configured provider")
-    p_update = sub.add_parser("update", help="Update Limon to the latest version")
-    p_update.add_argument("--check", action="store_true", help="Check for updates only")
+    sub.add_parser("config", help=constant.CONFIG_HELP)
+    sub.add_parser("uninstall", help=constant.UNINSTALL_HELP)
+    p_models = sub.add_parser("models", help=constant.MODELS_HELP)
+    p_models.add_argument("provider", nargs="?", choices=PROVIDER_CHOICES, help=constant.PROVIDER_HELP)
+    p_update = sub.add_parser("update", help=constant.UPDATE_HELP)
+    p_update.add_argument("--check", action="store_true", help=constant.UPDATE_CHECK_HELP)
     from .daemon.cli import add_parsers as add_daemon_parsers
     add_daemon_parsers(sub)  # daemon, events, diagnose, approvals, approve, reject
     parser.add_argument("-V", "--version", action="version", version=f"limon {__version__}")
-    parser.add_argument("-p", "--prompt", help="Run a single prompt without opening the REPL")
+    parser.add_argument("-p", "--prompt", help=constant.PROMPT_HELP)
     args = parser.parse_args()
 
     if args.command == "update":
-        from .update import run_update
+        from .services.update import run_update
         sys.exit(run_update(check_only=args.check))
 
     if args.command in ("daemon", "events", "diagnose", "approvals", "approve", "reject"):
@@ -351,7 +318,7 @@ def main():
         return
 
     if not cfgmod.get_api_key(cfg, cfg["provider"]) and cfg["provider"] != "ollama":
-        print(f"{YELLOW}Limon does not appear to be configured yet.{RESET}")
+        print(constant.SETUP_REQUIRED.format(YELLOW, RESET))
         run_setup_wizard()
         cfg = cfgmod.load_config()
 
@@ -365,16 +332,16 @@ def main():
                 print(agent.run_turn(args.prompt, decision))
                 break
             except ProviderError as e:
-                print(f"{RED}Error: {e}{RESET}")
+                print(constant.ERROR.format(RED, e, RESET))
                 if e.retry_after is None or attempts >= 1:
                     break
                 attempts += 1
                 wait = int(e.retry_after) + 1
-                print(f"{YELLOW}Retrying in {wait} seconds...{RESET}")
+                print(constant.RETRYING_IN_SECONDS.format(YELLOW, wait, RESET))
                 time.sleep(wait)
                 continue
             except Exception as e:
-                print(f"{RED}Error: {e}{RESET}")
+                print(constant.ERROR.format(RED, e, RESET))
                 sys.exit(1)
         return
 
@@ -382,11 +349,9 @@ def main():
 
 
 def entrypoint():
-    """Konsol betiği (limon.exe / limon) buradan başlar; beklenmedik
-    Ctrl+C / EOF durumlarında çirkin bir traceback yerine temiz çıkış yapar."""
-    # Windows'ta konsol kod sayfası (ör. cp1254) her Unicode simgeyi (←, █, emoji)
-    # kodlayamaz; çıktı yönlendirildiğinde UnicodeEncodeError ile çökmek yerine
-    # kodlanamayan karakterleri '?' ile değiştir.
+    "Run the console entry point and handle interruption cleanly."
+    # Windows console code pages may not encode every Unicode character.
+    # Replace unsupported characters instead of failing when output is redirected.
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.reconfigure(errors="replace")
@@ -395,7 +360,7 @@ def entrypoint():
     try:
         main()
     except (KeyboardInterrupt, EOFError):
-        print(f"\n{DIM}Exiting.{RESET}")
+        print(constant.EXITING.format(DIM, RESET))
         sys.exit(0)
 
 
